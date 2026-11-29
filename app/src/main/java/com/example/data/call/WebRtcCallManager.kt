@@ -69,6 +69,8 @@ class WebRtcCallManager(private val context: Context) {
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private var isFrontCamera = true
     private var isVideoCall = false
+    private var iceRestartAttempts = 0
+    private var iceRestartRunnable: Runnable? = null
 
     private var savedAudioMode: Int = AudioManager.MODE_NORMAL
     private var savedSpeakerphoneOn: Boolean = false
@@ -83,11 +85,12 @@ class WebRtcCallManager(private val context: Context) {
     ) {
         release()
         synchronized(lock) {
-            this.isVideoCall = isVideo
+            this.isVideoCall = false
             this.listener = listener
             this.isFrontCamera = true
             this.remoteDescriptionSet = false
             this.pendingRemoteCandidates.clear()
+            this.iceRestartAttempts = 0
         }
 
         try {
@@ -107,7 +110,9 @@ class WebRtcCallManager(private val context: Context) {
             val iceServers = listOf(
                 PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
                 PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
+                PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun4.l.google.com:19302").createIceServer()
             )
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -128,29 +133,6 @@ class WebRtcCallManager(private val context: Context) {
             }
             pc.addTrack(aTrack, listOf("ARDAMS"))
 
-            var vSource: VideoSource? = null
-            var vTrack: VideoTrack? = null
-            var capturer: VideoCapturer? = null
-            var texHelper: SurfaceTextureHelper? = null
-
-            if (isVideo) {
-                capturer = createCameraCapturer(preferFront = true)
-                if (capturer != null) {
-                    texHelper = SurfaceTextureHelper.create("WebRtcCaptureThread", egl.eglBaseContext)
-                    vSource = pcFactory.createVideoSource(capturer.isScreencast)
-                    capturer.initialize(texHelper, appContext, vSource.capturerObserver)
-                    runCatching {
-                        capturer.startCapture(640, 480, 24)
-                    }.onFailure { err ->
-                        Log.w(TAG, "Failed to start camera capture at 640x480", err)
-                    }
-                    vTrack = pcFactory.createVideoTrack("ARDAMSv0", vSource).apply {
-                        setEnabled(true)
-                    }
-                    pc.addTrack(vTrack, listOf("ARDAMS"))
-                }
-            }
-
             synchronized(lock) {
                 eglBase = egl
                 audioDeviceModule = adm
@@ -158,19 +140,13 @@ class WebRtcCallManager(private val context: Context) {
                 peerConnection = pc
                 audioSource = aSource
                 localAudioTrack = aTrack
-                videoSource = vSource
-                localVideoTrack = vTrack
-                videoCapturer = capturer
-                surfaceTextureHelper = texHelper
+                videoSource = null
+                localVideoTrack = null
+                videoCapturer = null
+                surfaceTextureHelper = null
             }
 
-            configureAudioSession(speakerOn = isVideo)
-            mainHandler.post {
-                val lr = localRenderer
-                if (lr != null && vTrack != null) {
-                    initAndAttachRenderer(lr, vTrack, isMirror = isFrontCamera, isOverlay = true)
-                }
-            }
+            configureAudioSession(speakerOn = false)
             onReady()
         } catch (t: Throwable) {
             Log.e(TAG, "WebRTC startSession failed", t)
@@ -409,6 +385,9 @@ class WebRtcCallManager(private val context: Context) {
         val egl: EglBase?
 
         synchronized(lock) {
+            iceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+            iceRestartRunnable = null
+            iceRestartAttempts = 0
             listener = null
             remoteDescriptionSet = false
             pendingRemoteCandidates.clear()
@@ -486,20 +465,44 @@ class WebRtcCallManager(private val context: Context) {
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
+                    synchronized(lock) {
+                        iceRestartAttempts = 0
+                        iceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+                        iceRestartRunnable = null
+                    }
                     synchronized(lock) { listener }?.onPeerConnected()
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
-                    synchronized(lock) { listener }?.onPeerConnectionFailed("Network connection failed")
+                    val attempted = attemptIceRestartIfPossible(immediate = true)
+                    if (!attempted) {
+                        synchronized(lock) { listener }?.onPeerConnectionFailed("Network connection failed")
+                    }
                 }
                 else -> Unit
             }
         }
 
         override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-            if (newState == PeerConnection.IceConnectionState.CONNECTED ||
-                newState == PeerConnection.IceConnectionState.COMPLETED
-            ) {
-                synchronized(lock) { listener }?.onPeerConnected()
+            when (newState) {
+                PeerConnection.IceConnectionState.CONNECTED,
+                PeerConnection.IceConnectionState.COMPLETED -> {
+                    synchronized(lock) {
+                        iceRestartAttempts = 0
+                        iceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+                        iceRestartRunnable = null
+                    }
+                    synchronized(lock) { listener }?.onPeerConnected()
+                }
+                PeerConnection.IceConnectionState.DISCONNECTED -> {
+                    attemptIceRestartIfPossible(immediate = false)
+                }
+                PeerConnection.IceConnectionState.FAILED -> {
+                    val attempted = attemptIceRestartIfPossible(immediate = true)
+                    if (!attempted) {
+                        synchronized(lock) { listener }?.onPeerConnectionFailed("ICE connection failed")
+                    }
+                }
+                else -> Unit
             }
         }
 
@@ -540,6 +543,28 @@ class WebRtcCallManager(private val context: Context) {
         override fun onDataChannel(dataChannel: DataChannel?) = Unit
         override fun onRenegotiationNeeded() = Unit
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
+    }
+
+    private fun attemptIceRestartIfPossible(immediate: Boolean): Boolean {
+        val pc = synchronized(lock) {
+            if (peerConnection == null || iceRestartAttempts >= 2) return false
+            iceRestartAttempts++
+            iceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+            val delayMs = if (immediate) 150L else 1500L
+            val runnable = Runnable {
+                val activePc = synchronized(lock) { peerConnection } ?: return@Runnable
+                val state = activePc.iceConnectionState()
+                if (state == PeerConnection.IceConnectionState.DISCONNECTED ||
+                    state == PeerConnection.IceConnectionState.FAILED
+                ) {
+                    runCatching { activePc.restartIce() }
+                }
+            }
+            iceRestartRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs)
+            peerConnection
+        }
+        return pc != null
     }
 
     private fun createCameraCapturer(preferFront: Boolean): VideoCapturer? {

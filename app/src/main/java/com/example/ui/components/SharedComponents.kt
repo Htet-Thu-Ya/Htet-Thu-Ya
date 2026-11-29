@@ -11,6 +11,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Visibility
@@ -71,9 +76,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
+import com.example.data.betting.AutoSettleEngine
+import com.example.data.betting.CashOutQuote
+import com.example.data.betting.LegOutcome
 import com.example.data.model.BetOrder
 import com.example.data.model.BrandingConfig
 import com.example.data.model.SportMatch
+import com.example.data.network.FootballFeedService
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.theme.CinzelFontFamily
 import com.example.ui.theme.PadaukFontFamily
@@ -308,8 +317,30 @@ private fun TeamMonogramBadge(
 fun OnlineStatusDot(
     isOnline: Boolean,
     lastSeenTs: Timestamp? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activityStatus: String = "",
+    activityLabel: String = ""
 ) {
+    val resolvedStatus = when {
+        !isOnline -> "offline"
+        activityStatus == "playing" -> "playing"
+        else -> "online"
+    }
+    val dotColor = when (resolvedStatus) {
+        "playing" -> Color(0xFFF59E0B)
+        "online" -> Color(0xFF22C55E)
+        else -> Color(0xFF9CA3AF)
+    }
+    val labelText = when (resolvedStatus) {
+        "playing" -> if (activityLabel.isNotBlank()) "Playing • $activityLabel" else "Playing"
+        "online" -> "Online"
+        else -> if (lastSeenTs != null) formatTimestamp(lastSeenTs) else "Offline"
+    }
+    val labelColor = when (resolvedStatus) {
+        "playing" -> AmberPending
+        "online" -> PitchEmeraldDark
+        else -> InkMuted
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -318,16 +349,18 @@ fun OnlineStatusDot(
             modifier = Modifier
                 .size(9.dp)
                 .clip(CircleShape)
-                .background(if (isOnline) Color(0xFF22C55E) else Color(0xFF9CA3AF))
+                .background(dotColor)
                 .border(1.dp, Color.White, CircleShape)
         )
         Spacer(Modifier.width(4.dp))
         Text(
-            text = if (isOnline) "Online" else if (lastSeenTs != null) formatTimestamp(lastSeenTs) else "Offline",
-            color = if (isOnline) PitchEmeraldDark else InkMuted,
+            text = labelText,
+            color = labelColor,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -375,8 +408,8 @@ fun SubScreenTopBar(
 @Composable
 fun StatusBadge(status: String) {
     val (label, bg, fg) = when (status) {
-        "pending" -> Triple("စောင့်ဆိုင်းဆဲ", AmberPendingSoft, AmberPending)
-        "awaiting_main_approval" -> Triple("Main Admin စောင့်ဆိုင်း", AmberPendingSoft, AmberPending)
+        "pending" -> Triple("စောင့်ဆိုင်း", AmberPendingSoft, AmberPending)
+        "awaiting_main_approval" -> Triple("Main Admin စောင့်", AmberPendingSoft, AmberPending)
         "accepted" -> Triple("အတည်ပြုပြီး", SkyInfoSoft, SkyInfo)
         "approved" -> Triple("အတည်ပြုပြီး", EmeraldSoft, PitchEmeraldDark)
         "won" -> Triple("အနိုင်ရ", EmeraldSoft, PitchEmeraldDark)
@@ -398,11 +431,14 @@ fun StatusBadge(status: String) {
             color = fg,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OrderSlipCard(
     order: BetOrder,
@@ -410,6 +446,8 @@ fun OrderSlipCard(
     busy: Boolean = false,
     canDeleteAnyOrder: Boolean = false,
     matchesById: Map<String, SportMatch> = emptyMap(),
+    cashOutQuote: CashOutQuote? = null,
+    onCashOut: ((BetOrder) -> Unit)? = null,
     onAccept: ((BetOrder) -> Unit)? = null,
     onAutoSettleOrder: ((BetOrder) -> Unit)? = null,
     onSettleWin: ((BetOrder) -> Unit)? = null,
@@ -420,10 +458,13 @@ fun OrderSlipCard(
     onEditOrder: ((BetOrder) -> Unit)? = null
 ) {
     val isCompleted = order.status in listOf("won", "lost", "rejected")
+    val slipCode = remember(order.id) { "#LTY-${order.id.takeLast(6).uppercase()}" }
     val linkedMatches = remember(order.matchIds, matchesById) {
-        order.matchIds.mapNotNull { matchesById[it] }
+        order.matchIds.map { id -> id to matchesById[id] }
     }
     var showTimingDetails by remember(order.id) { mutableStateOf(false) }
+    var showCashOutConfirm by remember(order.id) { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -438,7 +479,11 @@ fun OrderSlipCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Surface(
                         color = DeepPitchSurface,
                         shape = RoundedCornerShape(8.dp)
@@ -447,21 +492,28 @@ fun OrderSlipCard(
                             text = orderTypeBurmese(order.orderType),
                             color = ChampionshipGold,
                             style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    if (isAdminView) {
-                        Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = Color(0xFFEDF2F7),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
                         Text(
-                            text = order.customerName,
+                            text = slipCode,
                             color = InkDark,
-                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                 }
+                Spacer(Modifier.width(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (isAdminView && order.isHidden) {
                         Surface(color = AmberPendingSoft, shape = RoundedCornerShape(6.dp)) {
@@ -470,6 +522,8 @@ fun OrderSlipCard(
                                 color = AmberPending,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -478,45 +532,66 @@ fun OrderSlipCard(
                     if (isAdminView && onToggleHideOrder != null) {
                         IconButton(
                             onClick = { onToggleHideOrder(order) },
-                            modifier = Modifier.testTag("toggle_hide_order_${order.id}")
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("toggle_hide_order_${order.id}")
                         ) {
                             Icon(
                                 imageVector = if (order.isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                                 contentDescription = if (order.isHidden) "Show Order" else "Hide Order",
-                                tint = InkMuted
+                                tint = InkMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                     if (isAdminView && onEditOrder != null) {
                         IconButton(
                             onClick = { onEditOrder(order) },
-                            modifier = Modifier.testTag("edit_order_${order.id}")
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("edit_order_${order.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Edit,
                                 contentDescription = "Edit Order",
-                                tint = PitchEmeraldDark
+                                tint = PitchEmeraldDark,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                     if ((isCompleted || canDeleteAnyOrder) && onDeleteOrder != null) {
                         IconButton(
                             onClick = { onDeleteOrder(order) },
-                            modifier = Modifier.testTag("delete_order_${order.id}")
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("delete_order_${order.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
                                 contentDescription = "Delete Order",
-                                tint = AdminCrimson
+                                tint = AdminCrimson,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
             }
 
+            if (isAdminView && order.customerName.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "👤 ${order.customerName}",
+                    color = InkDark,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             Spacer(Modifier.height(8.dp))
             if (order.drawRound.isNotBlank()) {
-                val isMorning2D = order.orderType == "two_d" && (order.drawRound.contains("12:01") || order.drawRound.contains("နေ့လည်") || order.drawRound.contains("နေ့"))
+                val isMorning2D = order.orderType == "two_d" && (order.drawRound.contains("12:01") || order.drawRound.contains("နေ့လည်") || order.drawRound.contains("နေ့") || order.drawRound.contains("မနက်"))
                 val isEvening2D = order.orderType == "two_d" && (order.drawRound.contains("4:30") || order.drawRound.contains("ညနေ") || order.drawRound.contains("ည"))
                 if (isMorning2D || isEvening2D) {
                     Surface(
@@ -538,16 +613,68 @@ fun OrderSlipCard(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
             }
 
-            order.selections.forEach { sel ->
-                Text(
-                    text = "• $sel",
-                    color = InkDark,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
+            // Highlighted [ရွေးချယ်မှု] box
+            Surface(
+                color = Color(0xFFECFDF5),
+                border = BorderStroke(1.dp, PitchEmerald.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "ရွေးချယ်မှု (${order.selections.size})",
+                        color = PitchEmeraldDark,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    order.selections.forEachIndexed { idx, sel ->
+                        val legMatch = order.matchIds.getOrNull(idx)?.let { matchesById[it] }
+                        val legOutcome = if (legMatch != null) {
+                            AutoSettleEngine.evaluateLegOutcome(order.pickKeys.getOrNull(idx), sel, legMatch)
+                        } else null
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "• $sel",
+                                color = InkDark,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (legOutcome != null) {
+                                Spacer(Modifier.width(6.dp))
+                                val (oText, oBg, oFg) = when (legOutcome) {
+                                    LegOutcome.WON -> Triple("နိုင်", EmeraldSoft, PitchEmeraldDark)
+                                    LegOutcome.HALF_WON -> Triple("½ နိုင်", EmeraldSoft, PitchEmeraldDark)
+                                    LegOutcome.PUSH -> Triple("ပြား", SkyInfoSoft, SkyInfo)
+                                    LegOutcome.HALF_LOST -> Triple("½ ရှုံး", AmberPendingSoft, AmberPending)
+                                    LegOutcome.LOST -> Triple("ရှုံး", AdminCrimsonSoft, AdminCrimson)
+                                    LegOutcome.PENDING -> Triple("စောင့်ဆိုင်း", Color(0xFFE2E8F0), InkMuted)
+                                }
+                                Surface(color = oBg, shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = oText,
+                                        color = oFg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -575,7 +702,11 @@ fun OrderSlipCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        if (order.status == "won") "ရရှိငွေ" else "ရနိုင်ချေ",
+                        when {
+                            order.cashedOut -> "Cash Out ရငွေ"
+                            order.status == "won" -> "ရရှိငွေ"
+                            else -> "ရနိုင်ချေ"
+                        },
                         color = InkMuted,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -616,12 +747,34 @@ fun OrderSlipCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Default.Schedule, contentDescription = null, tint = InkMuted, modifier = Modifier.size(14.dp))
                 Text(
-                    text = "လောင်းချိန်: ${formatTimestamp(order.createdAt)}",
+                    text = "လောင်းချိန်: ${formatTimestamp(order.createdAt)} (MMT)",
                     color = InkMuted,
                     style = MaterialTheme.typography.labelMedium
                 )
             }
-            if (linkedMatches.isNotEmpty()) {
+
+            // Directly visible kickoff & countdown summary
+            if (order.matchKickoffMs > 0L || order.matchKickoffText.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                val kickoffDisplay = buildString {
+                    append("ပွဲစချိန်: ")
+                    if (order.matchKickoffMs > 0L) {
+                        append(formatEpochDateTime(order.matchKickoffMs))
+                        val cd = formatKickoffCountdown(order.matchKickoffMs)
+                        if (cd.isNotBlank()) append(" • $cd")
+                    } else {
+                        append(order.matchKickoffText)
+                    }
+                }
+                Text(
+                    text = kickoffDisplay,
+                    color = SkyInfo,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (linkedMatches.any { it.second != null }) {
                 Spacer(Modifier.height(6.dp))
                 Surface(
                     color = Color(0xFFF1F5F9),
@@ -644,28 +797,30 @@ fun OrderSlipCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "တိုက်ရိုက်ဂိုးရလဒ် (${linkedMatches.size} ပွဲ)",
+                                text = "တိုက်ရိုက်ဂိုးရလဒ် (${linkedMatches.count { it.second != null }} ပွဲ)",
                                 color = PitchEmeraldDark,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        linkedMatches.forEach { m ->
+                        linkedMatches.forEach { (_, m) ->
+                            if (m == null) return@forEach
+                            val normalizedLive = FootballFeedService.normalizeLiveClockText(m.liveClock)
                             val stateText = when {
                                 m.status == "finished" -> "FT ပြီးဆုံး"
-                                m.liveClock.isNotBlank() -> "LIVE ${m.liveClock}"
+                                normalizedLive.isNotBlank() -> normalizedLive
                                 m.status == "closed" -> "ကန်နေ/ပိတ်"
                                 m.kickoffEpochMs > 0L && m.kickoffEpochMs <= System.currentTimeMillis() -> "ကန်နေဆဲ"
                                 else -> "မစသေး"
                             }
                             val scoreBadgeBg = when {
                                 m.status == "finished" -> EmeraldSoft
-                                m.liveClock.isNotBlank() || m.status == "closed" -> AmberPendingSoft
+                                normalizedLive.isNotBlank() || m.status == "closed" -> AmberPendingSoft
                                 else -> SkyInfoSoft
                             }
                             val scoreBadgeFg = when {
                                 m.status == "finished" -> PitchEmeraldDark
-                                m.liveClock.isNotBlank() || m.status == "closed" -> AmberPending
+                                normalizedLive.isNotBlank() || m.status == "closed" -> AmberPending
                                 else -> SkyInfo
                             }
                             Row(
@@ -689,6 +844,8 @@ fun OrderSlipCard(
                                         color = scoreBadgeFg,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -698,7 +855,7 @@ fun OrderSlipCard(
                 }
             }
 
-            if (order.matchKickoffMs > 0L || order.matchKickoffText.isNotBlank() || order.scanAtMs > 0L) {
+            if (order.scanAtMs > 0L || order.matchKickoffText.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Surface(
                     color = SkyInfoSoft,
@@ -715,7 +872,7 @@ fun OrderSlipCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "ပွဲချိန် / စကန် အသေးစိတ်",
+                                text = "စကန်ချိန် / ပွဲချိန် အသေးစိတ်",
                                 color = SkyInfo,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
@@ -725,7 +882,9 @@ fun OrderSlipCard(
                                     text = if (showTimingDetails) "ဝှက်မည်" else "ကြည့်မည်",
                                     color = SkyInfo,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 Icon(
                                     imageVector = if (showTimingDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -771,6 +930,33 @@ fun OrderSlipCard(
                 }
             }
 
+            // Customer Parlay Cash Out button
+            if (!isAdminView && cashOutQuote != null && cashOutQuote.eligible && onCashOut != null) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { showCashOutConfirm = true },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PitchEmeraldDark,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cash_out_button_${order.id}")
+                ) {
+                    Icon(Icons.Default.Payments, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Cash Out ထုတ်ယူမည် (${formatKs(cashOutQuote.payoutKs)})",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
             if (isAdminView && (order.status == "pending" || order.status == "accepted")) {
                 Spacer(Modifier.height(10.dp))
                 if (onAutoSettleOrder != null) {
@@ -787,61 +973,114 @@ fun OrderSlipCard(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("ဤပွဲ/အော်ဒါ Auto ရှင်းမည်", fontWeight = FontWeight.Bold)
+                        Text("ဤပွဲ/အော်ဒါ Auto ရှင်းမည်", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     Spacer(Modifier.height(6.dp))
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (order.status == "pending" && onAccept != null) {
                         Button(
                             onClick = { onAccept(order) },
                             colors = ButtonDefaults.buttonColors(containerColor = SkyInfo),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .widthIn(min = 84.dp)
+                                .height(42.dp)
                                 .testTag("accept_order_${order.id}")
                         ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("လက်ခံ", maxLines = 1)
+                            Text("လက်ခံ", maxLines = 1, softWrap = false)
                         }
                     }
                     if (onSettleWin != null) {
                         Button(
                             onClick = { onSettleWin(order) },
                             colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .widthIn(min = 84.dp)
+                                .height(42.dp)
                                 .testTag("win_order_${order.id}")
                         ) {
-                            Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("အနိုင်", maxLines = 1)
+                            Text("အနိုင်", maxLines = 1, softWrap = false)
                         }
                     }
                     if (onSettleLoss != null) {
                         OutlinedButton(
                             onClick = { onSettleLoss(order) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .widthIn(min = 76.dp)
+                                .height(42.dp)
                                 .testTag("lose_order_${order.id}")
                         ) {
-                            Text("ရှုံး", color = InkDark, maxLines = 1)
+                            Text("ရှုံး", color = InkDark, maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (onReject != null) {
-                        IconButton(
+                        OutlinedButton(
                             onClick = { onReject(order) },
-                            modifier = Modifier.testTag("reject_order_${order.id}")
+                            border = BorderStroke(1.dp, AdminCrimson.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .height(42.dp)
+                                .testTag("reject_order_${order.id}")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Reject & Refund", tint = AdminCrimson)
+                            Icon(Icons.Default.Close, contentDescription = "Reject & Refund", tint = AdminCrimson, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("ပယ်ဖျက်", color = AdminCrimson, maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCashOutConfirm && cashOutQuote != null && onCashOut != null) {
+        AlertDialog(
+            onDismissRequest = { showCashOutConfirm = false },
+            icon = { Icon(Icons.Default.Payments, contentDescription = null, tint = PitchEmeraldDark) },
+            title = { Text("Cash Out ကြိုတင်ငွေထုတ်မည်လား?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("ဘောင်ချာ: $slipCode (${cashOutQuote.wonLegsCount}/${cashOutQuote.totalLegs} ပွဲနိုင်ပြီး)")
+                    Text(
+                        text = "လက်ရှိရရှိမည့် Cash Out ငွေ: ${formatKs(cashOutQuote.payoutKs)}",
+                        color = PitchEmeraldDark,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "အတည်ပြုပါက လက်ကျန်ပွဲများ ရလဒ်ကို မစောင့်ဘဲ ယခုငွေပမာဏကို လက်ကျန်ငွေထဲ ချက်ချင်းထည့်ပေးပါမည်။",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkMuted
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCashOutConfirm = false
+                        onCashOut(order)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark)
+                ) {
+                    Text("အတည်ပြု Cash Out မည်", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCashOutConfirm = false }) {
+                    Text("မထုတ်သေးပါ")
+                }
+            }
+        )
     }
 }
 

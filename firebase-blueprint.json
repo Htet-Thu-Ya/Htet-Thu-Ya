@@ -19,10 +19,61 @@
         "forceLogoutAtMs": { "type": "integer", "description": "Force logout threshold epoch ms" },
         "securityPinHash": { "type": "string", "description": "Optional customer wallet/account PIN hash" },
         "lastRoundId": { "type": "string", "description": "Last settled mini-game round ID for atomic verification" },
+        "lastCashOutOrderId": { "type": "string", "description": "Last cashed-out parlay order ID for atomic verification" },
+        "referralCode": { "type": "string", "description": "Unique auto-generated customer referral code" },
+        "referredByUid": { "type": "string", "description": "Referrer UID bound once" },
+        "referredByCode": { "type": "string", "description": "Referrer code bound once" },
+        "referralRewardGranted": { "type": "boolean", "description": "Whether first-deposit referral reward was granted" },
+        "deviceId": { "type": "string", "description": "Hashed device ID for 1-device-1-account anti-cheat" },
+        "activityStatus": { "type": "string", "enum": ["online", "playing", "offline"] },
+        "currentActivityLabel": { "type": "string", "description": "Active game or screen label" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
       },
       "required": ["userId", "displayName", "balanceKs", "rewardPoints", "activeStakeKs", "totalWonKs", "createdAt", "updatedAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Deposit-gated referral record linking referee and referrer with device claim hash.",
+      "type": "object",
+      "properties": {
+        "refereeUid": { "type": "string" },
+        "refereeName": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "referrerCode": { "type": "string" },
+        "deviceHash": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "rewardPointsReferrer": { "type": "integer" },
+        "rewardPointsReferee": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["refereeUid", "refereeName", "referrerUid", "referrerCode", "deviceHash", "status", "rewardPointsReferrer", "rewardPointsReferee", "createdAt"]
+    },
+    "ReferralConfig": {
+      "title": "ReferralConfig",
+      "description": "Main Admin configuration for referral tiers, welcome bonus, and minimum qualifying deposit.",
+      "type": "object",
+      "properties": {
+        "welcomeBonusPoints": { "type": "integer" },
+        "tierPoints": { "type": "array" },
+        "minDepositKs": { "type": "integer" },
+        "termsText": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["welcomeBonusPoints", "tierPoints", "minDepositKs", "termsText", "updatedBy", "updatedAt"]
+    },
+    "DeviceClaim": {
+      "title": "DeviceClaim",
+      "description": "Anti-cheat device hash lock preventing multiple referral claims per physical device.",
+      "type": "object",
+      "properties": {
+        "deviceHash": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceHash", "userId", "createdAt"]
     },
     "LeaderboardEntry": {
       "title": "LeaderboardEntry",
@@ -159,6 +210,7 @@
         "status": { "type": "string", "enum": ["pending", "accepted", "won", "lost", "rejected"] },
         "adminNote": { "type": "string" },
         "settledBy": { "type": "string" },
+        "cashedOut": { "type": "boolean" },
         "isHidden": { "type": "boolean" },
         "matchKickoffMs": { "type": "integer" },
         "matchKickoffText": { "type": "string" },
@@ -199,6 +251,9 @@
         "status": { "type": "string", "enum": ["pending", "awaiting_main_approval", "approved", "rejected"] },
         "adminNote": { "type": "string" },
         "processedBy": { "type": "string" },
+        "targetAdminId": { "type": "string" },
+        "targetAdminName": { "type": "string" },
+        "paymentAccountId": { "type": "string" },
         "ratePercent": { "type": "number" },
         "rateMode": { "type": "string", "enum": ["none", "bonus", "fee"] },
         "netAmountKs": { "type": "integer" },
@@ -307,6 +362,7 @@
         "googleSheetWebhookUrl": { "type": "string" },
         "autoTwoWaySheetSync": { "type": "boolean" },
         "activeMatchDateFilter": { "type": "string" },
+        "activeMatchDates": { "type": "array" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -314,13 +370,21 @@
     },
     "BettingConfig": {
       "title": "BettingConfig",
-      "description": "Admin-configurable winning commission percentage, auto-accept, and auto-settlement flags.",
+      "description": "Admin-configurable winning commission percentage, parlay limits, cash-out settings, auto-accept, and auto-settlement flags.",
       "type": "object",
       "properties": {
         "winCommissionPercent": { "type": "number" },
         "winCommissionBasis": { "type": "string", "enum": ["payout", "profit"] },
         "autoSettleOrders": { "type": "boolean" },
         "autoAcceptOrders": { "type": "boolean" },
+        "minParlayLegs": { "type": "integer" },
+        "maxParlayLegs": { "type": "integer" },
+        "minParlayStakeKs": { "type": "integer" },
+        "maxParlayStakeKs": { "type": "integer" },
+        "maxParlayPayoutKs": { "type": "integer" },
+        "parlayCommissionByLegs": { "type": "object" },
+        "cashOutEnabled": { "type": "boolean" },
+        "cashOutMarginPct": { "type": "number" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -372,6 +436,19 @@
         "presentWeeklyCard": { "type": "string" },
         "presentThaiCard": { "type": "string" },
         "presentAtakeCard": { "type": "string" },
+        "morningCutoffMinutes": { "type": "integer" },
+        "eveningCutoffMinutes": { "type": "integer" },
+        "hotNumbers2D": { "type": "array" },
+        "hotNumbers3D": { "type": "array" },
+        "breakLimit2DKs": { "type": "integer" },
+        "breakLimit3DKs": { "type": "integer" },
+        "secondAdminCommissionPct": { "type": "number" },
+        "autoAcceptLotteryOrders": { "type": "boolean" },
+        "presentPakokkuImageBase64": { "type": "string" },
+        "presentDailyImageBase64": { "type": "string" },
+        "presentWeeklyImageBase64": { "type": "string" },
+        "presentThaiImageBase64": { "type": "string" },
+        "presentAtakeImageBase64": { "type": "string" },
         "lastNotificationTitle": { "type": "string" },
         "lastNotificationBody": { "type": "string" },
         "lastNotificationNonce": { "type": "integer" },
@@ -401,6 +478,8 @@
       "type": "object",
       "properties": {
         "enabledGames": { "type": "array" },
+        "disabledGames": { "type": "array" },
+        "perGameReopenAtMs": { "type": "object" },
         "dualApprovalThresholdKs": { "type": "integer" },
         "minStakeKs": { "type": "integer" },
         "maxStakeKs": { "type": "integer" },
@@ -486,7 +565,7 @@
     },
     "DirectChatMessage": {
       "title": "DirectChatMessage",
-      "description": "Private 1-on-1 chat message between a Customer and Admin.",
+      "description": "Private 1-on-1 chat or voice-note message between a Customer and Admin.",
       "type": "object",
       "properties": {
         "threadUserId": { "type": "string" },
@@ -494,19 +573,25 @@
         "senderName": { "type": "string" },
         "senderRole": { "type": "string", "enum": ["customer", "admin"] },
         "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "audio"] },
+        "audioBase64": { "type": "string" },
+        "audioDurationSec": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["threadUserId", "senderId", "senderName", "senderRole", "text", "createdAt"]
     },
     "GroupChatMessage": {
       "title": "GroupChatMessage",
-      "description": "Shared community group chat message for Customers and Admins.",
+      "description": "Shared community group chat or voice-note message for Customers and Admins.",
       "type": "object",
       "properties": {
         "senderId": { "type": "string" },
         "senderName": { "type": "string" },
         "senderRole": { "type": "string", "enum": ["customer", "admin"] },
         "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "audio"] },
+        "audioBase64": { "type": "string" },
+        "audioDurationSec": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderId", "senderName", "senderRole", "text", "createdAt"]
@@ -647,7 +732,32 @@
     },
     "/app_settings/lottery_2d3d_config": {
       "schema": { "$ref": "#/entities/Lottery2D3DControlConfig" },
-      "description": "2D/3D Control Room settings for automatic/manual 2D results, Present cards, and notifications."
+      "description": "2D/3D Control Room settings for automatic/manual 2D results, cutoffs, hot/break limits, Present cards, and notifications."
+    },
+    "/app_settings/referral_config": {
+      "schema": { "$ref": "#/entities/ReferralConfig" },
+      "description": "Main Admin configuration for referral tiers, welcome bonus, and minimum qualifying deposit."
+    },
+    "/referrals/{refereeUid}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "Referral binding and reward status keyed by referee UID."
+    },
+    "/device_claims/{deviceHash}": {
+      "schema": { "$ref": "#/entities/DeviceClaim" },
+      "description": "Single-account-per-device anti-cheat registry."
+    },
+    "/referral_codes/{code}": {
+      "schema": {
+        "title": "ReferralCodeMapping",
+        "type": "object",
+        "properties": {
+          "code": { "type": "string" },
+          "ownerUid": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["code", "ownerUid", "createdAt"]
+      },
+      "description": "Public code-to-UID lookup registry without PII."
     },
     "/lottery_calendar/{docId}": {
       "schema": { "$ref": "#/entities/LotteryCalendarDoc" },
@@ -667,7 +777,7 @@
     },
     "/call_sessions/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
-      "description": "Voice & Video WebRTC call signaling sessions scoped by customer threadUserId."
+      "description": "Voice WebRTC call signaling sessions scoped by customer threadUserId."
     },
     "/call_sessions/{callId}/candidates/{candId}": {
       "schema": { "$ref": "#/entities/CallIceCandidate" },

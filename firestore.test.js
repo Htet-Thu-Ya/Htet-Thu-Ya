@@ -2419,6 +2419,564 @@ test("Second Admin Wallet Float Ledger Parity, Board Sheet Two-Way Fields, Priva
   );
 });
 
+test("SystemGameConfig pause/re-open with per-game fields, NO_LEAGUES_SENTINEL, and Second Admin targeted wallet request float flow", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const secondDb = testEnv.authenticatedContext("sub_cashier_2", {
+    email: "cashier2@example.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      balanceKs: 100000,
+      rewardPoints: 0,
+      activeStakeKs: 0,
+      totalWonKs: 0,
+      isLocked: false,
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+    await db.collection("admins").doc("sub_cashier_2").set({
+      userId: "sub_cashier_2",
+      displayName: "Cashier 2",
+      email: "cashier2@example.com",
+      role: "admin",
+      status: "active",
+      addedBy: OWNER_UID,
+      inviteCodeUsed: "INV_CASHIER2",
+      permissions: { canApproveWallet: true, canEditGameConfig: true, canAdjustBalance: true },
+      walletBalanceKs: 500000,
+      totalAllocatedKs: 500000,
+      totalTopupsGivenKs: 0,
+      totalWithdrawalsTakenKs: 0,
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+  });
+
+  // 1. SystemGameConfig with disabledGames & perGameReopenAtMs: pause football -> re-open football
+  const sysBase = {
+    enabledGames: ["parlay", "body_goal", "one_express", "five_five_five", "two_d", "three_d", "six_animals", "dragon_tiger", "lucky_wheel"],
+    disabledGames: ["dice"],
+    perGameReopenAtMs: { dice: Date.now() + 900000 },
+    dualApprovalThresholdKs: 500000,
+    minStakeKs: 500,
+    maxStakeKs: 5000000,
+    twoDPayoutMultiplier: 80.0,
+    threeDPayoutMultiplier: 500.0,
+    dicePayoutMultiplier: 1.95,
+    sixAnimalsPayoutMultiplier: 2.0,
+    bonusPromoText: "",
+    maintenanceMode: false,
+    maintenanceMessage: "",
+    hideTwoD: false,
+    hideThreeD: false,
+    footballPaused: true,
+    footballReopenAtMs: 0,
+    gamesPaused: false,
+    gamesReopenAtMs: 0,
+    updatedBy: OWNER_UID,
+    updatedAt: pastDate(4000),
+  };
+  await assertSucceeds(ownerDb.collection("app_settings").doc("system_config").set(sysBase));
+  await assertSucceeds(
+    ownerDb.collection("app_settings").doc("system_config").set({
+      ...sysBase,
+      footballPaused: false,
+      footballReopenAtMs: 0,
+      updatedAt: pastDate(3500),
+    })
+  );
+  await assertSucceeds(
+    secondDb.collection("app_settings").doc("system_config").set({
+      ...sysBase,
+      footballPaused: true,
+      updatedBy: "sub_cashier_2",
+      updatedAt: pastDate(3200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("app_settings").doc("system_config").set({
+      ...sysBase,
+      footballPaused: false,
+      updatedBy: ALICE_UID,
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // 2. BoardConfig accepts NO_LEAGUES_SENTINEL ['__NONE__']
+  await assertSucceeds(
+    ownerDb.collection("app_settings").doc("board_config").set({
+      autoSyncDailyMatches: true,
+      autoSyncLiveResults: true,
+      lastSyncedDate: "2026-11-28",
+      allowedLeagues: ["__NONE__"],
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(2900),
+    })
+  );
+
+  // 3. Customer submits topup targeted at sub_cashier_2; sub_cashier_2 approves & deducts float atomically
+  await assertSucceeds(
+    aliceDb.collection("wallet_requests").doc("wr_target_topup").set({
+      userId: ALICE_UID,
+      customerName: "Alice",
+      requestType: "topup",
+      amountKs: 50000,
+      channel: "KBZPay",
+      referenceNote: "Ref 1122",
+      targetAdminId: "sub_cashier_2",
+      targetAdminName: "Cashier 2",
+      paymentAccountId: "acct_sub2",
+      status: "pending",
+      adminNote: "",
+      processedBy: "",
+      ratePercent: 0,
+      rateMode: "none",
+      netAmountKs: 50000,
+      createdAt: pastDate(2500),
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  const approveBatch = secondDb.batch();
+  approveBatch.update(secondDb.collection("wallet_requests").doc("wr_target_topup"), {
+    status: "approved",
+    netAmountKs: 50000,
+    adminNote: "Approved",
+    processedBy: "sub_cashier_2",
+    updatedAt: pastDate(2000),
+  });
+  approveBatch.update(secondDb.collection("users").doc(ALICE_UID), {
+    balanceKs: 150000,
+    updatedAt: pastDate(2000),
+  });
+  approveBatch.update(secondDb.collection("admins").doc("sub_cashier_2"), {
+    walletBalanceKs: 450000,
+    totalTopupsGivenKs: 50000,
+    totalWithdrawalsTakenKs: 0,
+    updatedAt: pastDate(2000),
+  });
+  await assertSucceeds(approveBatch.commit());
+
+  // 4. Customer submits withdraw targeted at sub_cashier_2; Main Admin approves & refunds float to sub_cashier_2
+  await assertSucceeds(
+    aliceDb.collection("wallet_requests").doc("wr_target_withdraw").set({
+      userId: ALICE_UID,
+      customerName: "Alice",
+      requestType: "withdraw",
+      amountKs: 30000,
+      channel: "WavePay",
+      referenceNote: "09123456",
+      targetAdminId: "sub_cashier_2",
+      targetAdminName: "Cashier 2",
+      paymentAccountId: "",
+      status: "pending",
+      adminNote: "",
+      processedBy: "",
+      ratePercent: 0,
+      rateMode: "none",
+      netAmountKs: 30000,
+      createdAt: pastDate(1500),
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  const ownerWithdrawBatch = ownerDb.batch();
+  ownerWithdrawBatch.update(ownerDb.collection("wallet_requests").doc("wr_target_withdraw"), {
+    status: "approved",
+    netAmountKs: 30000,
+    adminNote: "Settled via Cashier 2 float",
+    processedBy: OWNER_UID,
+    targetAdminId: "sub_cashier_2",
+    targetAdminName: "Cashier 2",
+    updatedAt: pastDate(1000),
+  });
+  ownerWithdrawBatch.update(ownerDb.collection("admins").doc("sub_cashier_2"), {
+    walletBalanceKs: 480000,
+    totalWithdrawalsTakenKs: 30000,
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(ownerWithdrawBatch.commit());
+});
+
+test("Referral system: code lookup, device claim anti-cheat, anti-self-referral, and deposit-triggered tiered rewards", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const secondDb = testEnv.authenticatedContext("sub_cashier_3", {
+    email: "cashier3@example.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("admins").doc("sub_cashier_3").set({
+      userId: "sub_cashier_3",
+      displayName: "Cashier 3",
+      email: "cashier3@example.com",
+      role: "admin",
+      status: "active",
+      addedBy: OWNER_UID,
+      inviteCodeUsed: "INV_C3",
+      permissions: { canApproveWallet: true },
+      walletBalanceKs: 500000,
+      totalAllocatedKs: 500000,
+      totalTopupsGivenKs: 0,
+      totalWithdrawalsTakenKs: 0,
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Referrer",
+      email: "alice@example.com",
+      balanceKs: 10000,
+      rewardPoints: 20,
+      activeStakeKs: 0,
+      totalWonKs: 0,
+      referralCode: "LTYALICE1",
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+    await db.collection("users").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob Referee",
+      email: "bob@example.com",
+      balanceKs: 0,
+      rewardPoints: 0,
+      activeStakeKs: 0,
+      totalWonKs: 0,
+      referralCode: "LTYBOB002",
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+  });
+
+  // 1. Owner configures referral_config; customer cannot modify
+  await assertSucceeds(
+    ownerDb.collection("app_settings").doc("referral_config").set({
+      welcomeBonusPoints: 50,
+      tierPoints: [100, 150, 250],
+      minDepositKs: 5000,
+      termsText: "Terms",
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(5000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("app_settings").doc("referral_config").update({
+      welcomeBonusPoints: 9999,
+      updatedBy: ALICE_UID,
+      updatedAt: pastDate(4500),
+    })
+  );
+
+  // 2. Alice registers referral code mapping
+  await assertSucceeds(
+    aliceDb.collection("referral_codes").doc("LTYALICE1").set({
+      code: "LTYALICE1",
+      ownerUid: ALICE_UID,
+      createdAt: pastDate(4000),
+    })
+  );
+
+  // 3. Anti-self-referral must fail
+  await assertFails(
+    aliceDb.collection("referrals").doc(ALICE_UID).set({
+      refereeUid: ALICE_UID,
+      refereeName: "Alice",
+      referrerUid: ALICE_UID,
+      referrerCode: "LTYALICE1",
+      deviceHash: "dev_hash_alice",
+      status: "pending",
+      rewardPointsReferrer: 0,
+      rewardPointsReferee: 0,
+      createdAt: pastDate(3500),
+    })
+  );
+
+  // 4. Bob binds Alice's code atomically with device_claims + pending referral + user doc update
+  const bindBatch = bobDb.batch();
+  bindBatch.set(bobDb.collection("device_claims").doc("dev_hash_bob"), {
+    deviceHash: "dev_hash_bob",
+    userId: BOB_UID,
+    createdAt: pastDate(3000),
+  });
+  bindBatch.set(bobDb.collection("referrals").doc(BOB_UID), {
+    refereeUid: BOB_UID,
+    refereeName: "Bob Referee",
+    referrerUid: ALICE_UID,
+    referrerCode: "LTYALICE1",
+    deviceHash: "dev_hash_bob",
+    status: "pending",
+    rewardPointsReferrer: 0,
+    rewardPointsReferee: 0,
+    createdAt: pastDate(3000),
+  });
+  bindBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    referredByUid: ALICE_UID,
+    referredByCode: "LTYALICE1",
+    deviceId: "dev_hash_bob",
+    updatedAt: pastDate(3000),
+  });
+  await assertSucceeds(bindBatch.commit());
+
+  // 5. Duplicate device claim must fail (create only, never update)
+  await assertFails(
+    aliceDb.collection("device_claims").doc("dev_hash_bob").set({
+      deviceHash: "dev_hash_bob",
+      userId: ALICE_UID,
+      createdAt: pastDate(2500),
+    })
+  );
+
+  // 6. Bob cannot self-complete referral or grant himself points
+  await assertFails(
+    bobDb.collection("referrals").doc(BOB_UID).update({
+      status: "completed",
+      rewardPointsReferrer: 100,
+      rewardPointsReferee: 50,
+    })
+  );
+
+  // 7. Bob submits shared pool topup; Second Admin approves & triggers atomic double-sided referral points + attribution
+  await assertSucceeds(
+    bobDb.collection("wallet_requests").doc("wr_bob_first").set({
+      userId: BOB_UID,
+      customerName: "Bob Referee",
+      requestType: "topup",
+      amountKs: 10000,
+      channel: "KBZPay",
+      referenceNote: "Ref 8899",
+      status: "pending",
+      adminNote: "",
+      processedBy: "",
+      ratePercent: 0,
+      rateMode: "none",
+      netAmountKs: 10000,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  const settleBatch = secondDb.batch();
+  settleBatch.update(secondDb.collection("wallet_requests").doc("wr_bob_first"), {
+    status: "approved",
+    netAmountKs: 10000,
+    adminNote: "Approved",
+    processedBy: "sub_cashier_3",
+    targetAdminId: "sub_cashier_3",
+    targetAdminName: "Cashier 3",
+    updatedAt: pastDate(1000),
+  });
+  settleBatch.update(secondDb.collection("admins").doc("sub_cashier_3"), {
+    walletBalanceKs: 490000,
+    totalTopupsGivenKs: 10000,
+    totalWithdrawalsTakenKs: 0,
+    updatedAt: pastDate(1000),
+  });
+  settleBatch.update(secondDb.collection("users").doc(BOB_UID), {
+    balanceKs: 10000,
+    rewardPoints: 50,
+    referralRewardGranted: true,
+    updatedAt: pastDate(1000),
+  });
+  settleBatch.update(secondDb.collection("users").doc(ALICE_UID), {
+    rewardPoints: 120,
+    updatedAt: pastDate(1000),
+  });
+  settleBatch.update(secondDb.collection("referrals").doc(BOB_UID), {
+    status: "completed",
+    rewardPointsReferrer: 100,
+    rewardPointsReferee: 50,
+    completedAt: pastDate(1000),
+  });
+  await assertSucceeds(settleBatch.commit());
+});
+
+test("Customer Parlay Cash Out conservation, Voice Note audio chat, and Extended Config parity", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      balanceKs: 5000,
+      rewardPoints: 0,
+      activeStakeKs: 2000,
+      totalWonKs: 0,
+      activityStatus: "playing",
+      currentActivityLabel: "1xBET မောင်း",
+      createdAt: pastDate(10000),
+      updatedAt: pastDate(10000),
+    });
+    await db.collection("orders").doc("ord_parlay_co").set({
+      userId: ALICE_UID,
+      customerName: "Alice",
+      orderType: "parlay",
+      selections: ["Team A (Home)", "Team B (Over)"],
+      matchIds: ["m1", "m2"],
+      pickKeys: ["m1|HOME", "m2|OVER"],
+      drawRound: "မောင်း (2 ပွဲ)",
+      stakeKs: 2000,
+      multiplier: 3.6,
+      potentialPayoutKs: 7200,
+      actualPayoutKs: 0,
+      status: "accepted",
+      adminNote: "",
+      settledBy: "",
+      cashedOut: false,
+      createdAt: pastDate(8000),
+      updatedAt: pastDate(8000),
+    });
+    await db.collection("app_settings").doc("betting_config").set({
+      winCommissionPercent: 5.0,
+      winCommissionBasis: "payout",
+      autoSettleOrders: true,
+      autoAcceptOrders: true,
+      minParlayLegs: 2,
+      maxParlayLegs: 10,
+      minParlayStakeKs: 500,
+      maxParlayStakeKs: 5000000,
+      maxParlayPayoutKs: 50000000,
+      parlayCommissionByLegs: { "2": 5.0, "3": 6.0 },
+      cashOutEnabled: true,
+      cashOutMarginPct: 10.0,
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(8000),
+    });
+  });
+
+  // 1. Fake Cash Out exceeding potentialPayoutKs MUST fail
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_parlay_co").update({
+      status: "won",
+      cashedOut: true,
+      actualPayoutKs: 9000,
+      settledBy: ALICE_UID,
+      adminNote: "Fake CashOut",
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // 2. Valid atomic Parlay Cash Out succeeds across orders + users + transactions
+  const cashOutBatch = aliceDb.batch();
+  cashOutBatch.update(aliceDb.collection("orders").doc("ord_parlay_co"), {
+    status: "won",
+    cashedOut: true,
+    actualPayoutKs: 3420,
+    settledBy: ALICE_UID,
+    adminNote: "Customer Cash Out (3,420 Ks)",
+    updatedAt: pastDate(2000),
+  });
+  cashOutBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    balanceKs: 8420,
+    activeStakeKs: 0,
+    totalWonKs: 3420,
+    lastCashOutOrderId: "ord_parlay_co",
+    updatedAt: pastDate(2000),
+  });
+  cashOutBatch.set(aliceDb.collection("transactions").doc("tx_cashout_1"), {
+    userId: ALICE_UID,
+    txType: "order_win",
+    direction: "credit",
+    amountKs: 3420,
+    title: "Cash Out အနိုင်ငွေ (#ORD_PA)",
+    balanceAfterKs: 8420,
+    createdAt: pastDate(2000),
+    updatedAt: pastDate(2000),
+  });
+  await assertSucceeds(cashOutBatch.commit());
+
+  // 3. Direct and Group Voice Note audio messages succeed
+  await assertSucceeds(
+    aliceDb.collection("direct_messages").doc("dm_audio_1").set({
+      threadUserId: ALICE_UID,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderRole: "customer",
+      text: "🎤 အသံဖိုင် (5s)",
+      messageType: "audio",
+      audioBase64: "AAAAIGZ0eXBtcDQy",
+      audioDurationSec: 5,
+      createdAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("group_messages").doc("gm_audio_1").set({
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderRole: "customer",
+      text: "🎤 အသံဖိုင် (4s)",
+      messageType: "audio",
+      audioBase64: "AAAAIGZ0eXBtcDQy",
+      audioDurationSec: 4,
+      createdAt: pastDate(1500),
+    })
+  );
+
+  // 4. Lottery2D3DControlConfig accepts cutoffs, hot numbers, break limits, autoAcceptLotteryOrders, and Gift card images
+  await assertSucceeds(
+    ownerDb.collection("app_settings").doc("lottery_2d3d_config").set({
+      autoMode: true,
+      autoNotifyOnResult: true,
+      morningCutoffMinutes: 15,
+      eveningCutoffMinutes: 15,
+      hotNumbers2D: ["12", "45"],
+      hotNumbers3D: ["123"],
+      breakLimit2DKs: 100000,
+      breakLimit3DKs: 50000,
+      secondAdminCommissionPct: 2.5,
+      autoAcceptLotteryOrders: true,
+      presentPakokkuImageBase64: "data:image/jpeg;base64,/9j/4AAQ",
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 5. 2D order with status 'accepted' succeeds when autoAcceptLotteryOrders is true
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_2d_auto").set({
+      userId: ALICE_UID,
+      customerName: "Alice",
+      orderType: "two_d",
+      selections: ["12"],
+      matchIds: [],
+      drawRound: "2D မနက် 12:01",
+      stakeKs: 1000,
+      multiplier: 80.0,
+      potentialPayoutKs: 80000,
+      actualPayoutKs: 0,
+      status: "accepted",
+      adminNote: "",
+      settledBy: "",
+      cashedOut: false,
+      createdAt: pastDate(800),
+      updatedAt: pastDate(800),
+    })
+  );
+});
+
+
+
 
 
 

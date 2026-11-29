@@ -301,6 +301,13 @@ private fun AuthenticatedRoot(
     val appReviewsState by vm.appReviews.collectAsStateWithLifecycle()
     val activeCall by vm.activeCall.collectAsStateWithLifecycle()
     val incomingCall by vm.incomingCall.collectAsStateWithLifecycle()
+    val notificationSettings by vm.notificationSettings.collectAsStateWithLifecycle()
+    val isVoiceNoteRecording by vm.isVoiceNoteRecording.collectAsStateWithLifecycle()
+    val voiceNoteRecordingSec by vm.voiceNoteRecordingSec.collectAsStateWithLifecycle()
+    val voiceNotePlayback by vm.voiceNotePlayback.collectAsStateWithLifecycle()
+    val h2hSummary by vm.h2hSummary.collectAsStateWithLifecycle()
+    val referralConfig by vm.referralConfig.collectAsStateWithLifecycle()
+    val referralsList by vm.referrals.collectAsStateWithLifecycle()
     var manualOpenUpdateDialog by remember { mutableStateOf(false) }
     var showSplashOverlay by remember { mutableStateOf(true) }
     var startupRulesDismissed by remember { mutableStateOf(false) }
@@ -369,6 +376,23 @@ private fun AuthenticatedRoot(
         scope.launch {
             snackbarHostState.showSnackbar(deniedMsg)
         }
+    }
+
+    val startVoiceNoteRecording: () -> Unit = {
+        requestCallWithPermission("voice") {
+            vm.voiceNoteAudioManager?.startRecording()?.onFailure { err ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(err.localizedMessage ?: "အသံဖမ်းယူ၍မရပါ")
+                }
+            }
+        }
+    }
+    val cancelVoiceNoteRecording: () -> Unit = {
+        vm.voiceNoteAudioManager?.cancelRecording()
+        Unit
+    }
+    val toggleVoiceNotePlayback: (String, String) -> Unit = { msgId, audioB64 ->
+        vm.voiceNoteAudioManager?.togglePlayback(msgId, audioB64)
     }
 
     val balanceKs = (accountState as? UiState.Success)?.data?.balanceKs ?: 0L
@@ -493,10 +517,45 @@ private fun AuthenticatedRoot(
                             miniGameControlConfig = miniGameControlConfig,
                             live2DStatus = effectiveLive2DStatus,
                             lottery2D3DConfig = lottery2D3DConfig,
+                            referralConfig = referralConfig,
+                            referralsState = UiState.Success(referralsList),
+                            notificationSettings = notificationSettings,
+                            isRecordingVoiceNote = isVoiceNoteRecording,
+                            voiceNoteRecordingSec = voiceNoteRecordingSec,
+                            voiceNotePlayback = voiceNotePlayback,
                             currentPublicIp = currentPublicIp,
                             busy = busy,
                             onSwitchToCustomer = { vm.setAdminMode(false) },
                             onRefreshAll = vm::refreshAllData,
+                            onUpdateNotificationSettings = vm::updateNotificationSettings,
+                            onSaveReferralConfig = vm::saveReferralConfig,
+                            onSaveBettingConfigFull = vm::saveBettingConfig,
+                            onSaveActiveMatchDates = vm::saveActiveMatchDates,
+                            onStartVoiceNoteRecording = startVoiceNoteRecording,
+                            onStopAndSendAdminDirectVoiceNote = { threadUid ->
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendAdminDirectAudioMessage(threadUid, rec.audioBase64, rec.durationSec)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onStopAndSendGroupVoiceNote = {
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendGroupAudioMessage(rec.audioBase64, rec.durationSec, asAdmin = true)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "Group အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onCancelVoiceNoteRecording = cancelVoiceNoteRecording,
+                            onToggleAudioPlayback = toggleVoiceNotePlayback,
                             onAcceptOrder = vm::acceptOrder,
                             onSettleWin = vm::settleOrderWon,
                             onSettleLoss = vm::settleOrderLost,
@@ -506,9 +565,13 @@ private fun AuthenticatedRoot(
                             onClearFinishedMatches = vm::clearFinishedMatches,
                             onToggleHideOrder = { ord -> vm.setOrderHidden(ord.id, !ord.isHidden) },
                             onEditOrder = vm::editOrderDetails,
-                            onProcessWalletRequest = vm::processWalletRequest,
+                            onProcessWalletRequest = { req, approve, note, targetId, targetName ->
+                                vm.processWalletRequest(req, approve, note, targetId, targetName)
+                            },
                             onDeleteWalletRequest = vm::deleteWalletRequest,
-                            onEditWalletRequest = vm::editWalletRequest,
+                            onEditWalletRequest = { id, amt, net, ch, ref, st, note, hid, rec, tId, tName ->
+                                vm.editWalletRequest(id, amt, net, ch, ref, st, note, hid, rec, tId, tName)
+                            },
                             onClearProcessedWalletRequests = vm::clearProcessedWalletRequests,
                             onEditTransaction = vm::editTransaction,
                             onDeleteTransaction = vm::deleteTransaction,
@@ -526,8 +589,8 @@ private fun AuthenticatedRoot(
                             onSaveSupportAgentProfile = vm::saveSupportAgentProfile,
                             onRefreshPublicIp = vm::refreshPublicIp,
                             onTriggerGlobalForceLogout = vm::triggerGlobalForceLogout,
-                            onSavePaymentAccount = { id, p, n, num, note, act ->
-                                vm.savePaymentAccount(id, p, n, num, note, act)
+                            onSavePaymentAccount = { id, p, n, num, note, act, ownerId, ownerName ->
+                                vm.savePaymentAccount(id, p, n, num, note, act, ownerId, ownerName)
                             },
                             onDeletePaymentAccount = vm::deletePaymentAccount,
                             onAutoSettleNow = vm::autoSettleFinishedOrdersNow,
@@ -601,9 +664,9 @@ private fun AuthenticatedRoot(
                             onDeleteGroupMessage = vm::deleteGroupMessage,
                             onSaveAppUpdateConfig = vm::saveAppUpdateConfig,
                             onDeleteQualityReview = vm::deleteQualityReview,
-                            onCallCustomer = { uid, name, callType ->
-                                requestCallWithPermission(callType) {
-                                    vm.startAdminCallToCustomer(uid, name, callType)
+                            onCallCustomer = { uid, name, _ ->
+                                requestCallWithPermission("voice") {
+                                    vm.startAdminCallToCustomer(uid, name, "voice")
                                 }
                             }
                         )
@@ -617,17 +680,76 @@ private fun AuthenticatedRoot(
                     composable(ROUTE_HOME) {
                         CustomerHomeScreen(
                             accountState = accountState,
+                            currentUserId = user.uid,
                             displayName = vm.displayName,
                             isAdmin = isAdmin,
                             pendingAdminCount = pendingAdminBadge,
                             systemGameConfig = systemGameConfig,
                             brandingConfig = brandingConfig,
+                            miniGameControlConfig = miniGameControlConfig,
                             appLanguage = appLanguage,
                             availableApkUpdate = availableApkUpdate,
                             apkDownloadUrl = availableApkUpdate?.downloadUrl
                                 ?: appUpdateConfig?.downloadUrl
                                 ?: com.example.data.model.AppUpdateConfig.DEFAULT_APK_DOWNLOAD_URL,
                             pendingInviteCode = pendingInviteCode,
+                            matchesState = matchesState,
+                            userOrdersState = userOrdersState,
+                            userWalletRequestsState = userWalletRequestsState,
+                            userTransactionsState = userTransactionsState,
+                            walletConfig = walletConfig,
+                            supportAgents = supportAgents,
+                            paymentAccounts = paymentAccounts,
+                            directMessagesState = userDirectMessagesState,
+                            groupMessagesState = groupMessagesState,
+                            referralConfig = referralConfig,
+                            referrals = referralsList,
+                            notificationSettings = notificationSettings,
+                            isRecordingVoiceNote = isVoiceNoteRecording,
+                            voiceNoteRecordingSec = voiceNoteRecordingSec,
+                            voiceNotePlayback = voiceNotePlayback,
+                            busy = busy,
+                            evaluateCashOutQuote = vm::evaluateCashOutQuote,
+                            onCashOutOrder = { ord -> vm.cashOutParlayOrder(ord) },
+                            onRefreshLiveScores = vm::syncLiveMatchResultsNow,
+                            onDeleteOrder = vm::deleteOrder,
+                            onClearCompletedOrders = vm::clearCompletedOrders,
+                            onSubmitWalletRequest = { type, amt, ch, ref, receiptB64, tId, tName, payAccId ->
+                                vm.submitWalletRequest(type, amt, ch, ref, receiptB64, tId, tName, payAccId)
+                            },
+                            onStartVoiceNoteRecording = startVoiceNoteRecording,
+                            onStopAndSendDirectVoiceNote = {
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendCustomerDirectAudioMessage(rec.audioBase64, rec.durationSec)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onStopAndSendGroupVoiceNote = {
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendGroupAudioMessage(rec.audioBase64, rec.durationSec, asAdmin = false)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "Group အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onCancelVoiceNoteRecording = cancelVoiceNoteRecording,
+                            onToggleAudioPlayback = toggleVoiceNotePlayback,
+                            onSendDirectMessage = vm::sendCustomerDirectMessage,
+                            onSendGroupMessage = { text -> vm.sendGroupMessage(text, asAdmin = false) },
+                            onDeleteDirectMessage = vm::deleteDirectMessage,
+                            onDeleteGroupMessage = vm::deleteGroupMessage,
+                            onRedeemReferralCode = vm::redeemReferralCode,
+                            onUpdateNotificationSettings = vm::updateNotificationSettings,
+                            onSelectLanguage = vm::setAppLanguage,
+                            onUpdateSecurityPin = vm::updateCustomerSecurityPin,
                             onConsumePendingInviteCode = { pendingInviteCode = null },
                             onOpenUpdateDialog = { manualOpenUpdateDialog = true },
                             onNavigate = { route -> navController.navigate(route.name) },
@@ -638,11 +760,6 @@ private fun AuthenticatedRoot(
                                     vm.startCustomerCallToAdmin("voice")
                                 }
                             },
-                            onStartVideoCall = {
-                                requestCallWithPermission("video") {
-                                    vm.startCustomerCallToAdmin("video")
-                                }
-                            },
                             onRefresh = vm::refreshAllData,
                             onSignOut = {
                                 signOut(credentialManager, scope)
@@ -650,12 +767,17 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.PARLAY.name) {
+                        ActivityPresenceTracker(vm, "မောင်း")
                         SportsOrderScreen(
                             isParlay = true,
                             matchesState = matchesState,
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -668,12 +790,17 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.BODY_GOAL.name) {
+                        ActivityPresenceTracker(vm, "ဘော်ဒီ/ဂိုးပေါင်း")
                         SportsOrderScreen(
                             isParlay = false,
                             matchesState = matchesState,
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -686,6 +813,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.ONE_EXPRESS.name) {
+                        ActivityPresenceTracker(vm, "1xBET")
                         ExpressOddsOrderScreen(
                             boardMode = "one_express",
                             initialIsParlay = false,
@@ -693,6 +821,10 @@ private fun AuthenticatedRoot(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -705,6 +837,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.ONE_EXPRESS_PARLAY.name) {
+                        ActivityPresenceTracker(vm, "1xBET မောင်း")
                         ExpressOddsOrderScreen(
                             boardMode = "one_express",
                             initialIsParlay = true,
@@ -712,6 +845,10 @@ private fun AuthenticatedRoot(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -724,6 +861,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.FIVE_FIVE_FIVE.name) {
+                        ActivityPresenceTracker(vm, "555 Mix")
                         ExpressOddsOrderScreen(
                             boardMode = "five_five_five",
                             initialIsParlay = false,
@@ -731,6 +869,10 @@ private fun AuthenticatedRoot(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -743,6 +885,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.FIVE_FIVE_FIVE_PARLAY.name) {
+                        ActivityPresenceTracker(vm, "555 Mix မောင်း")
                         ExpressOddsOrderScreen(
                             boardMode = "five_five_five",
                             initialIsParlay = true,
@@ -750,6 +893,10 @@ private fun AuthenticatedRoot(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
                             boardConfig = boardConfig,
+                            bettingConfig = bettingConfig,
+                            h2hSummaryState = h2hSummary,
+                            onFetchH2H = vm::fetchH2HForMatch,
+                            onClearH2H = vm::clearH2HSummary,
                             busy = busy,
                             onBack = { navController.popBackStack() },
                             onSubmitOrder = { type, sel, mIds, pKeys, round, stake, mult, kickoffMs, scanAtMs, kickoffText ->
@@ -762,6 +909,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.LOTTERY_HUB.name) {
+                        ActivityPresenceTracker(vm, "2D/3D Live")
                         val drawsList = (drawsState as? UiState.Success)?.data.orEmpty()
                         CustomerLotteryHubWrapper(
                             initialTab = LotteryHubTab.LIVE,
@@ -815,6 +963,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.TWO_D.name) {
+                        ActivityPresenceTracker(vm, "၂လုံးထီ (2D)")
                         val drawsList = (drawsState as? UiState.Success)?.data.orEmpty()
                         CustomerLotteryHubWrapper(
                             initialTab = LotteryHubTab.BET,
@@ -868,6 +1017,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.THREE_D.name) {
+                        ActivityPresenceTracker(vm, "၃လုံးထီ (3D)")
                         val drawsList = (drawsState as? UiState.Success)?.data.orEmpty()
                         CustomerLotteryHubWrapper(
                             initialTab = LotteryHubTab.BET,
@@ -921,6 +1071,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.DICE_GAME.name) {
+                        ActivityPresenceTracker(vm, "အံစာတုံး")
                         DiceGameScreen(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
@@ -941,6 +1092,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.SIX_ANIMALS.name) {
+                        ActivityPresenceTracker(vm, "၆ကောင်ဂျင်")
                         SixAnimalsGameScreen(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
@@ -961,6 +1113,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.DRAGON_TIGER.name) {
+                        ActivityPresenceTracker(vm, "နဂါး vs ကျား")
                         DragonTigerGameScreen(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
@@ -981,6 +1134,7 @@ private fun AuthenticatedRoot(
                         )
                     }
                     composable(CustomerRoute.LUCKY_WHEEL.name) {
+                        ActivityPresenceTracker(vm, "ကံစမ်းဘီး")
                         LuckyWheelGameScreen(
                             balanceKs = balanceKs,
                             systemGameConfig = systemGameConfig,
@@ -1005,6 +1159,8 @@ private fun AuthenticatedRoot(
                             activeOnly = true,
                             ordersState = userOrdersState,
                             matchesState = matchesState,
+                            evaluateCashOutQuote = vm::evaluateCashOutQuote,
+                            onCashOutOrder = { ord -> vm.cashOutParlayOrder(ord) },
                             onRefreshLiveScores = vm::syncLiveMatchResultsNow,
                             onBack = { navController.popBackStack() }
                         )
@@ -1031,8 +1187,8 @@ private fun AuthenticatedRoot(
                             paymentAccounts = paymentAccounts,
                             busy = busy,
                             onBack = { navController.popBackStack() },
-                            onSubmitWalletRequest = { type, amt, ch, ref, receiptB64 ->
-                                vm.submitWalletRequest(type, amt, ch, ref, receiptB64)
+                            onSubmitWalletRequest = { type, amt, ch, ref, receiptB64, tId, tName, payAccId ->
+                                vm.submitWalletRequest(type, amt, ch, ref, receiptB64, tId, tName, payAccId)
                             }
                         )
                     }
@@ -1072,6 +1228,8 @@ private fun AuthenticatedRoot(
                                 ?: appUpdateConfig?.downloadUrl
                                 ?: com.example.data.model.AppUpdateConfig.DEFAULT_APK_DOWNLOAD_URL,
                             isAdmin = isAdmin,
+                            notificationSettings = notificationSettings,
+                            onUpdateNotificationSettings = vm::updateNotificationSettings,
                             onSelectLanguage = vm::setAppLanguage,
                             onUpdateSecurityPin = vm::updateCustomerSecurityPin,
                             onBack = { navController.popBackStack() }
@@ -1085,6 +1243,34 @@ private fun AuthenticatedRoot(
                             groupMessagesState = groupMessagesState,
                             brandingConfig = brandingConfig,
                             supportAgents = supportAgents,
+                            isRecordingVoiceNote = isVoiceNoteRecording,
+                            voiceNoteRecordingSec = voiceNoteRecordingSec,
+                            voiceNotePlayback = voiceNotePlayback,
+                            onStartVoiceNoteRecording = startVoiceNoteRecording,
+                            onStopAndSendDirectVoiceNote = {
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendCustomerDirectAudioMessage(rec.audioBase64, rec.durationSec)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onStopAndSendGroupVoiceNote = {
+                                vm.voiceNoteAudioManager?.stopAndEncodeRecording()
+                                    ?.onSuccess { rec ->
+                                        vm.sendGroupAudioMessage(rec.audioBase64, rec.durationSec, asAdmin = false)
+                                    }
+                                    ?.onFailure { err ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(err.localizedMessage ?: "Group အသံဖိုင် ပေးပို့မရပါ")
+                                        }
+                                    }
+                            },
+                            onCancelVoiceNoteRecording = cancelVoiceNoteRecording,
+                            onToggleAudioPlayback = toggleVoiceNotePlayback,
                             onSendDirectMessage = vm::sendCustomerDirectMessage,
                             onSendGroupMessage = { text -> vm.sendGroupMessage(text, asAdmin = false) },
                             onDeleteDirectMessage = vm::deleteDirectMessage,
@@ -1092,11 +1278,6 @@ private fun AuthenticatedRoot(
                             onStartVoiceCall = {
                                 requestCallWithPermission("voice") {
                                     vm.startCustomerCallToAdmin("voice")
-                                }
-                            },
-                            onStartVideoCall = {
-                                requestCallWithPermission("video") {
-                                    vm.startCustomerCallToAdmin("video")
                                 }
                             },
                             onBack = { navController.popBackStack() }
@@ -1134,19 +1315,13 @@ private fun AuthenticatedRoot(
                     callState = currentCall,
                     onToggleMute = vm::toggleCallMute,
                     onToggleSpeaker = vm::toggleCallSpeaker,
-                    onToggleCamera = vm::toggleCallCamera,
-                    onSwitchCamera = vm::switchCallCamera,
-                    onHangup = vm::hangupActiveCall,
-                    onAttachLocalRenderer = vm::attachLocalVideoRenderer,
-                    onDetachLocalRenderer = vm::detachLocalVideoRenderer,
-                    onAttachRemoteRenderer = vm::attachRemoteVideoRenderer,
-                    onDetachRemoteRenderer = vm::detachRemoteVideoRenderer
+                    onHangup = vm::hangupActiveCall
                 )
             } else if (incoming != null) {
                 IncomingCallDialog(
                     session = incoming,
                     onAccept = {
-                        requestCallWithPermission(incoming.callType) {
+                        requestCallWithPermission("voice") {
                             vm.answerIncomingCall(incoming)
                         }
                     },
@@ -1249,6 +1424,19 @@ private fun AuthenticatedRoot(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun ActivityPresenceTracker(
+    vm: MainViewModel,
+    activityLabel: String
+) {
+    DisposableEffect(vm, activityLabel) {
+        vm.updateActivityPresence("playing", activityLabel)
+        onDispose {
+            vm.updateActivityPresence("online", "")
+        }
     }
 }
 

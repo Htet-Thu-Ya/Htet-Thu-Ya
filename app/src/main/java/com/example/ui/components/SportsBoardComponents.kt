@@ -86,7 +86,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.betting.KyayFormatter
+import com.example.data.model.H2HMatchSummary
 import com.example.data.model.SportMatch
+import com.example.data.model.UiState
 import com.example.data.network.FootballFeedService
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.theme.ChampionshipGold
@@ -397,7 +399,8 @@ fun ScreenshotMatchRowCard(
     selectedPickKey: String?,
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    onShowH2H: (() -> Unit)? = null
 ) {
     val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
         MyanmarTimeUtil.isMatchBettable(match, nowMs)
@@ -454,7 +457,33 @@ fun ScreenshotMatchRowCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            if (onShowH2H != null) {
+                Surface(
+                    color = ChampionshipGold.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, ChampionshipGold.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onShowH2H)
+                        .testTag("match_h2h_${match.id}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "H2H",
+                            color = ChampionshipGold,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(width = 48.dp, height = 32.dp)
@@ -768,7 +797,8 @@ fun OneXBetScreenshotMatchCard(
     selectedPickKey: String?,
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    onShowH2H: (() -> Unit)? = null
 ) {
     val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
         MyanmarTimeUtil.isMatchBettable(match, nowMs)
@@ -881,6 +911,27 @@ fun OneXBetScreenshotMatchCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onShowH2H != null) {
+                        Surface(
+                            color = OneXBetTileBg,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, OneXBetRoyalBlue.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onShowH2H)
+                                .testTag("match_h2h_${match.id}")
+                        ) {
+                            Text(
+                                text = "H2H",
+                                color = OneXBetRoyalBlue,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
                     if (match.liveClock.isNotBlank()) {
                         Surface(
                             color = Color(0xFFDCFCE7),
@@ -1106,7 +1157,8 @@ fun FiveFiveFiveScreenshotCard(
     selectedPickKey: String?,
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    onShowH2H: (() -> Unit)? = null
 ) {
     val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
         MyanmarTimeUtil.isMatchBettable(match, nowMs)
@@ -1171,6 +1223,27 @@ fun FiveFiveFiveScreenshotCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (onShowH2H != null) {
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    color = FiveFiveFiveYellowKyay.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, FiveFiveFiveYellowKyay.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onShowH2H)
+                        .testTag("match_h2h_${match.id}")
+                ) {
+                    Text(
+                        text = "H2H",
+                        color = FiveFiveFiveYellowKyay,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1
+                    )
+                }
+            }
             if (match.liveClock.isNotBlank() || match.status == "finished") {
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -1862,15 +1935,22 @@ fun AdminLeagueHideBarSection(
 ) {
     val allOptions = FootballFeedService.DEFAULT_LEAGUE_OPTIONS
     val totalLeagues = allOptions.size
-    val validSaved = remember(selectedLeagues) {
-        selectedLeagues.filter { lg -> allOptions.any { it.equals(lg, ignoreCase = true) } }
+    val isNoneSaved = remember(selectedLeagues) {
+        FootballFeedService.hasNoLeaguesSentinel(selectedLeagues)
+    }
+    val validSaved = remember(selectedLeagues, isNoneSaved) {
+        if (isNoneSaved) emptyList()
+        else FootballFeedService.resolveEffectiveAllowedLeagues(selectedLeagues)
     }
     var expanded by remember { mutableStateOf(false) }
     var showPickerDialog by remember { mutableStateOf(false) }
-    var workingSet by remember(validSaved) {
+    var workingSet by remember(validSaved, isNoneSaved) {
         mutableStateOf(
-            if (validSaved.isEmpty()) allOptions.toSet()
-            else validSaved.toSet()
+            when {
+                isNoneSaved -> emptySet()
+                validSaved.isEmpty() -> allOptions.toSet()
+                else -> validSaved.toSet()
+            }
         )
     }
 
@@ -1900,9 +1980,12 @@ fun AdminLeagueHideBarSection(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (validSaved.isEmpty()) "လက်ရှိ: အားလုံး ($totalLeagues လိဂ်)"
-                            else "လက်ရှိရွေးထား: ${validSaved.size} လိဂ်",
-                            color = Color(0xFFB4C8BE),
+                            text = when {
+                                isNoneSaved -> "လက်ရှိ: 0 လိဂ် (အားလုံးပိတ်ထား)"
+                                validSaved.isEmpty() -> "လက်ရှိ: အားလုံး ($totalLeagues လိဂ်)"
+                                else -> "လက်ရှိရွေးထား: ${validSaved.size} လိဂ်"
+                            },
+                            color = if (isNoneSaved) Color(0xFFFCA5A5) else Color(0xFFB4C8BE),
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
@@ -1914,10 +1997,10 @@ fun AdminLeagueHideBarSection(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable(enabled = !busy) {
-                                workingSet = if (validSaved.isEmpty()) {
-                                    allOptions.toSet()
-                                } else {
-                                    validSaved.toSet()
+                                workingSet = when {
+                                    isNoneSaved -> emptySet()
+                                    validSaved.isEmpty() -> allOptions.toSet()
+                                    else -> validSaved.toSet()
                                 }
                                 showPickerDialog = true
                             }
@@ -1941,20 +2024,20 @@ fun AdminLeagueHideBarSection(
 
             if (expanded) {
                 Text(
-                    text = if (validSaved.isEmpty()) {
-                        "လိဂ်အားလုံး ($totalLeagues လိဂ်) ဖွင့်ထားပါသည်"
-                    } else {
-                        validSaved.joinToString(" • ")
+                    text = when {
+                        isNoneSaved -> "လိဂ်အားလုံး ပိတ်ထားပါသည် (Admin ကိုယ်တိုင်ထည့်ထားသောပွဲသာ ပြမည်)"
+                        validSaved.isEmpty() -> "လိဂ်အားလုံး ($totalLeagues လိဂ်) ဖွင့်ထားပါသည်"
+                        else -> validSaved.joinToString(" • ")
                     },
-                    color = Color(0xFFD1FAE5),
+                    color = if (isNoneSaved) Color(0xFFFCA5A5) else Color(0xFFD1FAE5),
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(
                     onClick = {
-                        workingSet = if (validSaved.isEmpty()) {
-                            allOptions.toSet()
-                        } else {
-                            validSaved.toSet()
+                        workingSet = when {
+                            isNoneSaved -> emptySet()
+                            validSaved.isEmpty() -> allOptions.toSet()
+                            else -> validSaved.toSet()
                         }
                         showPickerDialog = true
                     },
@@ -1985,10 +2068,10 @@ fun AdminLeagueHideBarSection(
             confirmSaveLabel = "သိမ်းဆည်းမည်",
             onConfirmSave = {
                 val allCount = allOptions.size
-                val toSave = if (workingSet.isEmpty() || workingSet.size >= allCount) {
-                    emptyList()
-                } else {
-                    workingSet.toList()
+                val toSave = when {
+                    workingSet.isEmpty() -> listOf(FootballFeedService.NO_LEAGUES_SENTINEL)
+                    workingSet.size >= allCount -> emptyList()
+                    else -> workingSet.toList()
                 }
                 showPickerDialog = false
                 onSaveAllowedLeagues(toSave)
@@ -2005,23 +2088,26 @@ fun AdminCalendarDateBar(
     busy: Boolean,
     accentColor: Color = ChampionshipGold,
     testTagPrefix: String = "admin_date",
+    activeMatchDates: List<String> = emptyList(),
+    onToggleActiveMatchDates: ((List<String>) -> Unit)? = null,
     onSelectDate: (String) -> Unit,
     onPinDate: (String) -> Unit
 ) {
     var showCalendarDialog by remember { mutableStateOf(false) }
     val todayIso = remember { MyanmarTimeUtil.todayIsoDate() }
     val tomorrowIso = remember { MyanmarTimeUtil.formatMatchDateIso(MyanmarTimeUtil.nowMs() + 86_400_000L) }
+    val activeDatesSet = remember(activeMatchDates) { activeMatchDates.map { it.trim() }.filter { it.isNotBlank() }.toSet() }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton(
                 onClick = { showCalendarDialog = true },
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.85f)),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
@@ -2056,6 +2142,33 @@ fun AdminCalendarDateBar(
                     maxLines = 1
                 )
             }
+            if (onToggleActiveMatchDates != null && selectedDateIso.isNotBlank()) {
+                val isDatePinned = activeDatesSet.contains(selectedDateIso)
+                OutlinedButton(
+                    onClick = {
+                        val next = if (isDatePinned) {
+                            (activeDatesSet - selectedDateIso).sorted()
+                        } else {
+                            (activeDatesSet + selectedDateIso).sorted()
+                        }
+                        onToggleActiveMatchDates(next)
+                    },
+                    enabled = !busy,
+                    border = BorderStroke(1.dp, if (isDatePinned) BoardGreenAccent else accentColor.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .testTag("${testTagPrefix}_multi_pin_button")
+                ) {
+                    Text(
+                        text = if (isDatePinned) "Multi ✓" else "+Multi",
+                        color = if (isDatePinned) BoardGreenAccent else accentColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
@@ -2069,14 +2182,18 @@ fun AdminCalendarDateBar(
                 FilterChip(
                     selected = selectedDateIso == todayIso,
                     onClick = { onSelectDate(todayIso) },
-                    label = { Text("ယနေ့ ($todayIso)") }
+                    label = {
+                        Text(if (activeDatesSet.contains(todayIso)) "ယနေ့ ($todayIso) ★" else "ယနေ့ ($todayIso)")
+                    }
                 )
             }
             item {
                 FilterChip(
                     selected = selectedDateIso == tomorrowIso,
                     onClick = { onSelectDate(tomorrowIso) },
-                    label = { Text("မနက်ဖြန် ($tomorrowIso)") }
+                    label = {
+                        Text(if (activeDatesSet.contains(tomorrowIso)) "မနက်ဖြန် ($tomorrowIso) ★" else "မနက်ဖြန် ($tomorrowIso)")
+                    }
                 )
             }
             if (selectedDateIso.isNotBlank() && selectedDateIso != todayIso && selectedDateIso != tomorrowIso) {
@@ -2086,6 +2203,28 @@ fun AdminCalendarDateBar(
                         onClick = { showCalendarDialog = true },
                         label = { Text(selectedDateIso) }
                     )
+                }
+            }
+        }
+        if (onToggleActiveMatchDates != null && activeDatesSet.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    TextButton(
+                        onClick = { onToggleActiveMatchDates(emptyList()) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("${testTagPrefix}_clear_multi_dates")
+                    ) {
+                        Text("Multi-Pin (${activeDatesSet.size}) ×", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                activeDatesSet.sorted().forEach { dIso ->
+                    item(key = "pin_$dIso") {
+                        FilterChip(
+                            selected = true,
+                            onClick = { onToggleActiveMatchDates((activeDatesSet - dIso).sorted()) },
+                            label = { Text("$dIso ×", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
                 }
             }
         }
@@ -2228,4 +2367,208 @@ fun BoardMatchInfoDialog(
             TextButton(onClick = onDismiss) { Text("နားလည်ပါပြီ") }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun H2HMatchAnalysisDialog(
+    match: SportMatch,
+    summaryState: UiState<H2HMatchSummary>?,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "H2H & လတ်တလော ခြေစွမ်း",
+                    color = PitchEmeraldDark,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${match.homeTeam} vs ${match.awayTeam}",
+                    color = InkDark,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            when (summaryState) {
+                null, is UiState.Loading -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = BoardGreenAccent)
+                        Text(
+                            text = "တွေ့ဆုံမှုနှင့် ခြေစွမ်းဒေတာ ရယူနေပါသည်...",
+                            color = InkMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                is UiState.Error -> {
+                    Text(
+                        text = summaryState.message,
+                        color = Color(0xFFB91C1C),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                is UiState.Success -> {
+                    val data = summaryState.data
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = "လတ်တလော ၅ ပွဲခြေစွမ်း (Last 5)",
+                                color = InkDark,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                H2HFormRow(teamName = data.homeTeam, form = data.homeRecentForm)
+                                H2HFormRow(teamName = data.awayTeam, form = data.awayRecentForm)
+                            }
+                        }
+                        item {
+                            HorizontalDivider(color = BoardBorderGray)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "တွေ့ဆုံမှု မှတ်တမ်း (Head-to-Head)",
+                                color = InkDark,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (data.headToHead.isEmpty()) {
+                            item {
+                                Text(
+                                    text = data.summaryNote.ifBlank { "ယခင်တွေ့ဆုံမှု မှတ်တမ်း မရှိသေးပါ" },
+                                    color = InkMuted,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        } else {
+                            items(data.headToHead) { past ->
+                                Surface(
+                                    color = Color(0xFFF8FAFC),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, BoardBorderGray),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${past.homeName} vs ${past.awayName}",
+                                                color = InkDark,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${past.dateLabel} • ${past.league}",
+                                                color = InkMuted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            color = PitchEmeraldDark,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "${past.homeScore} - ${past.awayScore}",
+                                                color = Color.White,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("h2h_dialog_close")
+            ) {
+                Text("ပိတ်မည်", color = PitchEmeraldDark, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun H2HFormRow(
+    teamName: String,
+    form: List<String>
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = teamName,
+            color = InkDark,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (form.isEmpty()) {
+                Text("N/A", color = InkMuted, style = MaterialTheme.typography.labelSmall)
+            } else {
+                form.take(5).forEach { code ->
+                    val (bg, fg) = when (code.uppercase(Locale.US)) {
+                        "W" -> Color(0xFF16A34A) to Color.White
+                        "L" -> Color(0xFFDC2626) to Color.White
+                        else -> Color(0xFFD97706) to Color.White
+                    }
+                    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = code.uppercase(Locale.US),
+                            color = fg,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

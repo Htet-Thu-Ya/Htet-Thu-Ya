@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1201,8 +1200,7 @@ fun AdminCustomerDetailDialog(
     onProcessWalletRequest: (WalletRequest, Boolean, String) -> Unit,
     onDeleteWalletRequest: (String) -> Unit,
     onOpenChat: () -> Unit = {},
-    onStartVoiceCall: () -> Unit = {},
-    onStartVideoCall: () -> Unit = {}
+    onStartVoiceCall: () -> Unit = {}
 ) {
     var detailTab by remember { mutableIntStateOf(0) }
     var showAccountSummary by remember { mutableStateOf(true) }
@@ -1259,7 +1257,12 @@ fun AdminCustomerDetailDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    OnlineStatusDot(isOnline = user.isOnline, lastSeenTs = user.lastSeenAt)
+                                    OnlineStatusDot(
+                                        isOnline = user.isOnline,
+                                        lastSeenTs = user.lastSeenAt,
+                                        activityStatus = user.activityStatus,
+                                        activityLabel = user.currentActivityLabel
+                                    )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.Email, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(13.dp))
@@ -1277,9 +1280,6 @@ fun AdminCustomerDetailDialog(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onStartVoiceCall, modifier = Modifier.testTag("customer_detail_voice_call")) {
                                 Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = Color(0xFF34D399))
-                            }
-                            IconButton(onClick = onStartVideoCall, modifier = Modifier.testTag("customer_detail_video_call")) {
-                                Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = Color(0xFF38BDF8))
                             }
                             IconButton(onClick = onRefresh, modifier = Modifier.testTag("customer_detail_refresh")) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = ChampionshipGold)
@@ -1699,6 +1699,8 @@ fun EditOrderDialog(
 @Composable
 fun EditWalletRequestDialog(
     req: WalletRequest,
+    admins: List<AdminMember> = emptyList(),
+    isOwnerAdmin: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (
         amountKs: Long,
@@ -1708,7 +1710,9 @@ fun EditWalletRequestDialog(
         status: String,
         adminNote: String,
         isHidden: Boolean,
-        receiptImageBase64: String?
+        receiptImageBase64: String?,
+        targetAdminId: String?,
+        targetAdminName: String?
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -1720,7 +1724,12 @@ fun EditWalletRequestDialog(
     var adminNote by remember(req.id) { mutableStateOf(req.adminNote) }
     var isHidden by remember(req.id) { mutableStateOf(req.isHidden) }
     var receiptBase64 by remember(req.id) { mutableStateOf(req.receiptImageBase64) }
+    var targetAdminId by remember(req.id) { mutableStateOf(req.targetAdminId) }
+    var targetAdminName by remember(req.id) { mutableStateOf(req.targetAdminName) }
     var showZoomDialog by remember { mutableStateOf(false) }
+    val secondAdmins = remember(admins) {
+        admins.filter { it.role != "owner" && it.isActiveMember() }
+    }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -1841,6 +1850,30 @@ fun EditWalletRequestDialog(
                         Text("Device မှ ပြေစာပုံ ထည့်/ပြင်ရန်")
                     }
                 }
+                if (isOwnerAdmin && secondAdmins.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("တာဝန်ခံ Admin (Second Admin Float)", fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = targetAdminId.isBlank(),
+                            onClick = {
+                                targetAdminId = ""
+                                targetAdminName = ""
+                            },
+                            label = { Text("Main Admin") }
+                        )
+                        secondAdmins.forEach { adm ->
+                            FilterChip(
+                                selected = targetAdminId == adm.userId,
+                                onClick = {
+                                    targetAdminId = adm.userId
+                                    targetAdminName = adm.displayName.ifBlank { "Second Admin" }
+                                },
+                                label = { Text("${adm.displayName.ifBlank { "Second Admin" }} (${formatKs(adm.walletBalanceKs)})") }
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1864,7 +1897,9 @@ fun EditWalletRequestDialog(
                         status,
                         adminNote.trim(),
                         isHidden,
-                        if (receiptBase64 != req.receiptImageBase64) receiptBase64 else null
+                        if (receiptBase64 != req.receiptImageBase64) receiptBase64 else null,
+                        targetAdminId.takeIf { it != req.targetAdminId || it.isNotBlank() },
+                        targetAdminName.takeIf { targetAdminId != req.targetAdminId || targetAdminId.isNotBlank() }
                     )
                 },
                 modifier = Modifier.testTag("confirm_edit_wallet_req_button")

@@ -93,8 +93,59 @@ service cloud.firestore {
              (!('forceLogoutAtMs' in data) || (data.forceLogoutAtMs is int && data.forceLogoutAtMs >= 0)) &&
              (!('securityPinHash' in data) || (data.securityPinHash is string && data.securityPinHash.size() <= 128)) &&
              (!('lastRoundId' in data) || (data.lastRoundId is string && data.lastRoundId.size() <= 128)) &&
+             (!('lastCashOutOrderId' in data) || (data.lastCashOutOrderId is string && data.lastCashOutOrderId.size() <= 128)) &&
+             (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 24)) &&
+             (!('referredByUid' in data) || (data.referredByUid is string && data.referredByUid.size() <= 128)) &&
+             (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24)) &&
+             (!('referralRewardGranted' in data) || data.referralRewardGranted is bool) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+             (!('activityStatus' in data) || data.activityStatus in ['online', 'playing', 'offline']) &&
+             (!('currentActivityLabel' in data) || (data.currentActivityLabel is string && data.currentActivityLabel.size() <= 60)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReferralRecord(data) {
+      return data.keys().hasAll(['refereeUid', 'refereeName', 'referrerUid', 'referrerCode', 'deviceHash', 'status', 'rewardPointsReferrer', 'rewardPointsReferee', 'createdAt']) &&
+             data.keys().hasOnly(['refereeUid', 'refereeName', 'referrerUid', 'referrerCode', 'deviceHash', 'status', 'rewardPointsReferrer', 'rewardPointsReferee', 'createdAt', 'completedAt']) &&
+             data.refereeUid is string && isValidId(data.refereeUid) &&
+             data.refereeName is string && data.refereeName.size() >= 1 && data.refereeName.size() <= 60 &&
+             data.referrerUid is string && isValidId(data.referrerUid) &&
+             data.referrerUid != data.refereeUid &&
+             data.referrerCode is string && data.referrerCode.size() >= 3 && data.referrerCode.size() <= 24 &&
+             data.deviceHash is string && isValidId(data.deviceHash) &&
+             data.status in ['pending', 'completed'] &&
+             data.rewardPointsReferrer is int && data.rewardPointsReferrer >= 0 && data.rewardPointsReferrer <= 10000 &&
+             data.rewardPointsReferee is int && data.rewardPointsReferee >= 0 && data.rewardPointsReferee <= 10000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (!('completedAt' in data) || (data.completedAt is timestamp && data.completedAt <= request.time));
+    }
+
+    function isValidReferralConfig(data) {
+      return data.keys().hasAll(['welcomeBonusPoints', 'tierPoints', 'minDepositKs', 'termsText', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly(['welcomeBonusPoints', 'tierPoints', 'minDepositKs', 'termsText', 'updatedBy', 'updatedAt']) &&
+             data.welcomeBonusPoints is int && data.welcomeBonusPoints >= 0 && data.welcomeBonusPoints <= 10000 &&
+             data.tierPoints is list && data.tierPoints.size() >= 1 && data.tierPoints.size() <= 5 &&
+             data.minDepositKs is int && data.minDepositKs >= 500 && data.minDepositKs <= 10000000 &&
+             data.termsText is string && data.termsText.size() <= 2000 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDeviceClaim(data) {
+      return data.keys().hasAll(['deviceHash', 'userId', 'createdAt']) &&
+             data.keys().hasOnly(['deviceHash', 'userId', 'createdAt']) &&
+             data.deviceHash is string && isValidId(data.deviceHash) &&
+             data.userId is string && isValidId(data.userId) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidReferralCodeDoc(data) {
+      return data.keys().hasAll(['code', 'ownerUid', 'createdAt']) &&
+             data.keys().hasOnly(['code', 'ownerUid', 'createdAt']) &&
+             data.code is string && isValidId(data.code) && data.code.size() >= 3 && data.code.size() <= 24 &&
+             data.ownerUid is string && isValidId(data.ownerUid) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidLeaderboardEntry(data) {
@@ -205,6 +256,7 @@ service cloud.firestore {
              data.status in ['pending', 'accepted', 'won', 'lost', 'rejected'] &&
              data.adminNote is string && data.adminNote.size() <= 200 &&
              data.settledBy is string && data.settledBy.size() <= 128 &&
+             (!('cashedOut' in data) || data.cashedOut is bool) &&
              (!('isHidden' in data) || data.isHidden is bool) &&
              (!('matchKickoffMs' in data) || (data.matchKickoffMs is int && data.matchKickoffMs >= 0)) &&
              (!('matchKickoffText' in data) || (data.matchKickoffText is string && data.matchKickoffText.size() <= 160)) &&
@@ -236,6 +288,9 @@ service cloud.firestore {
              data.status in ['pending', 'awaiting_main_approval', 'approved', 'rejected'] &&
              data.adminNote is string && data.adminNote.size() <= 200 &&
              data.processedBy is string && data.processedBy.size() <= 128 &&
+             (!('targetAdminId' in data) || (data.targetAdminId is string && data.targetAdminId.size() <= 128)) &&
+             (!('targetAdminName' in data) || (data.targetAdminName is string && data.targetAdminName.size() <= 60)) &&
+             (!('paymentAccountId' in data) || (data.paymentAccountId is string && data.paymentAccountId.size() <= 128)) &&
              (!('ratePercent' in data) || (data.ratePercent is number && data.ratePercent >= 0.0 && data.ratePercent <= 100.0)) &&
              (!('rateMode' in data) || data.rateMode in ['none', 'bonus', 'fee']) &&
              (!('netAmountKs' in data) || (data.netAmountKs is int && data.netAmountKs >= 0 && data.netAmountKs <= 100000000)) &&
@@ -313,7 +368,7 @@ service cloud.firestore {
 
     function isValidBoardConfig(data) {
       return data.keys().hasAll(['autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'updatedBy', 'updatedAt']) &&
-             data.keys().hasOnly(['autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'allowedLeagues', 'autoSyncOneExpress', 'autoSyncFiveFiveFive', 'googleSheetCsvUrl', 'googleSheetEditUrl', 'googleSheetWebhookUrl', 'autoTwoWaySheetSync', 'activeMatchDateFilter', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly(['autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'allowedLeagues', 'autoSyncOneExpress', 'autoSyncFiveFiveFive', 'googleSheetCsvUrl', 'googleSheetEditUrl', 'googleSheetWebhookUrl', 'autoTwoWaySheetSync', 'activeMatchDateFilter', 'activeMatchDates', 'updatedBy', 'updatedAt']) &&
              data.autoSyncDailyMatches is bool &&
              data.autoSyncLiveResults is bool &&
              data.lastSyncedDate is string && data.lastSyncedDate.size() <= 20 &&
@@ -325,17 +380,31 @@ service cloud.firestore {
              (!('googleSheetWebhookUrl' in data) || (data.googleSheetWebhookUrl is string && data.googleSheetWebhookUrl.size() <= 500)) &&
              (!('autoTwoWaySheetSync' in data) || data.autoTwoWaySheetSync is bool) &&
              (!('activeMatchDateFilter' in data) || (data.activeMatchDateFilter is string && data.activeMatchDateFilter.size() <= 20)) &&
+             (!('activeMatchDates' in data) || (data.activeMatchDates is list && data.activeMatchDates.size() <= 14)) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidBettingConfig(data) {
       return data.keys().hasAll(['winCommissionPercent', 'winCommissionBasis', 'autoSettleOrders', 'updatedBy', 'updatedAt']) &&
-             data.keys().hasOnly(['winCommissionPercent', 'winCommissionBasis', 'autoSettleOrders', 'autoAcceptOrders', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'winCommissionPercent', 'winCommissionBasis', 'autoSettleOrders', 'autoAcceptOrders',
+               'minParlayLegs', 'maxParlayLegs', 'minParlayStakeKs', 'maxParlayStakeKs', 'maxParlayPayoutKs',
+               'parlayCommissionByLegs', 'cashOutEnabled', 'cashOutMarginPct',
+               'updatedBy', 'updatedAt'
+             ]) &&
              data.winCommissionPercent is number && data.winCommissionPercent >= 0.0 && data.winCommissionPercent <= 50.0 &&
              data.winCommissionBasis in ['payout', 'profit'] &&
              data.autoSettleOrders is bool &&
              (!('autoAcceptOrders' in data) || data.autoAcceptOrders is bool) &&
+             (!('minParlayLegs' in data) || (data.minParlayLegs is int && data.minParlayLegs >= 2 && data.minParlayLegs <= 15)) &&
+             (!('maxParlayLegs' in data) || (data.maxParlayLegs is int && data.maxParlayLegs >= 2 && data.maxParlayLegs <= 20)) &&
+             (!('minParlayStakeKs' in data) || (data.minParlayStakeKs is int && data.minParlayStakeKs >= 100 && data.minParlayStakeKs <= 1000000)) &&
+             (!('maxParlayStakeKs' in data) || (data.maxParlayStakeKs is int && data.maxParlayStakeKs >= 100 && data.maxParlayStakeKs <= 50000000)) &&
+             (!('maxParlayPayoutKs' in data) || (data.maxParlayPayoutKs is int && data.maxParlayPayoutKs >= 1000 && data.maxParlayPayoutKs <= 1000000000)) &&
+             (!('parlayCommissionByLegs' in data) || (data.parlayCommissionByLegs is map && data.parlayCommissionByLegs.size() <= 20)) &&
+             (!('cashOutEnabled' in data) || data.cashOutEnabled is bool) &&
+             (!('cashOutMarginPct' in data) || (data.cashOutMarginPct is number && data.cashOutMarginPct >= 0.0 && data.cashOutMarginPct <= 50.0)) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -366,6 +435,10 @@ service cloud.firestore {
                'e430Set', 'e430Val', 'e430Twod',
                'am930Modern', 'am930Internet', 'pm200Modern', 'pm200Internet',
                'presentPakokku', 'presentDailyCard', 'presentWeeklyCard', 'presentThaiCard', 'presentAtakeCard',
+               'morningCutoffMinutes', 'eveningCutoffMinutes',
+               'hotNumbers2D', 'hotNumbers3D', 'breakLimit2DKs', 'breakLimit3DKs',
+               'secondAdminCommissionPct', 'autoAcceptLotteryOrders',
+               'presentPakokkuImageBase64', 'presentDailyImageBase64', 'presentWeeklyImageBase64', 'presentThaiImageBase64', 'presentAtakeImageBase64',
                'lastNotificationTitle', 'lastNotificationBody', 'lastNotificationNonce',
                'updatedBy', 'updatedAt'
              ]) &&
@@ -390,6 +463,19 @@ service cloud.firestore {
              (!('presentWeeklyCard' in data) || (data.presentWeeklyCard is string && data.presentWeeklyCard.size() <= 1500)) &&
              (!('presentThaiCard' in data) || (data.presentThaiCard is string && data.presentThaiCard.size() <= 1500)) &&
              (!('presentAtakeCard' in data) || (data.presentAtakeCard is string && data.presentAtakeCard.size() <= 1500)) &&
+             (!('morningCutoffMinutes' in data) || (data.morningCutoffMinutes is int && data.morningCutoffMinutes >= 0 && data.morningCutoffMinutes <= 180)) &&
+             (!('eveningCutoffMinutes' in data) || (data.eveningCutoffMinutes is int && data.eveningCutoffMinutes >= 0 && data.eveningCutoffMinutes <= 180)) &&
+             (!('hotNumbers2D' in data) || (data.hotNumbers2D is list && data.hotNumbers2D.size() <= 100)) &&
+             (!('hotNumbers3D' in data) || (data.hotNumbers3D is list && data.hotNumbers3D.size() <= 200)) &&
+             (!('breakLimit2DKs' in data) || (data.breakLimit2DKs is int && data.breakLimit2DKs >= 0 && data.breakLimit2DKs <= 100000000)) &&
+             (!('breakLimit3DKs' in data) || (data.breakLimit3DKs is int && data.breakLimit3DKs >= 0 && data.breakLimit3DKs <= 100000000)) &&
+             (!('secondAdminCommissionPct' in data) || (data.secondAdminCommissionPct is number && data.secondAdminCommissionPct >= 0.0 && data.secondAdminCommissionPct <= 50.0)) &&
+             (!('autoAcceptLotteryOrders' in data) || data.autoAcceptLotteryOrders is bool) &&
+             (!('presentPakokkuImageBase64' in data) || (data.presentPakokkuImageBase64 is string && data.presentPakokkuImageBase64.size() <= 120000)) &&
+             (!('presentDailyImageBase64' in data) || (data.presentDailyImageBase64 is string && data.presentDailyImageBase64.size() <= 120000)) &&
+             (!('presentWeeklyImageBase64' in data) || (data.presentWeeklyImageBase64 is string && data.presentWeeklyImageBase64.size() <= 120000)) &&
+             (!('presentThaiImageBase64' in data) || (data.presentThaiImageBase64 is string && data.presentThaiImageBase64.size() <= 120000)) &&
+             (!('presentAtakeImageBase64' in data) || (data.presentAtakeImageBase64 is string && data.presentAtakeImageBase64.size() <= 120000)) &&
              (!('lastNotificationTitle' in data) || (data.lastNotificationTitle is string && data.lastNotificationTitle.size() <= 120)) &&
              (!('lastNotificationBody' in data) || (data.lastNotificationBody is string && data.lastNotificationBody.size() <= 400)) &&
              (!('lastNotificationNonce' in data) || (data.lastNotificationNonce is int && data.lastNotificationNonce >= 0)) &&
@@ -411,8 +497,10 @@ service cloud.firestore {
 
     function isValidSystemGameConfig(data) {
       return data.keys().hasAll(['enabledGames', 'dualApprovalThresholdKs', 'minStakeKs', 'maxStakeKs', 'twoDPayoutMultiplier', 'threeDPayoutMultiplier', 'dicePayoutMultiplier', 'sixAnimalsPayoutMultiplier', 'bonusPromoText', 'maintenanceMode', 'maintenanceMessage', 'updatedBy', 'updatedAt']) &&
-             data.keys().hasOnly(['enabledGames', 'dualApprovalThresholdKs', 'minStakeKs', 'maxStakeKs', 'twoDPayoutMultiplier', 'threeDPayoutMultiplier', 'dicePayoutMultiplier', 'sixAnimalsPayoutMultiplier', 'bonusPromoText', 'maintenanceMode', 'maintenanceMessage', 'hideTwoD', 'hideThreeD', 'footballPaused', 'footballReopenAtMs', 'gamesPaused', 'gamesReopenAtMs', 'updatedBy', 'updatedAt']) &&
-             data.enabledGames is list && data.enabledGames.size() <= 12 &&
+             data.keys().hasOnly(['enabledGames', 'disabledGames', 'perGameReopenAtMs', 'dualApprovalThresholdKs', 'minStakeKs', 'maxStakeKs', 'twoDPayoutMultiplier', 'threeDPayoutMultiplier', 'dicePayoutMultiplier', 'sixAnimalsPayoutMultiplier', 'bonusPromoText', 'maintenanceMode', 'maintenanceMessage', 'hideTwoD', 'hideThreeD', 'footballPaused', 'footballReopenAtMs', 'gamesPaused', 'gamesReopenAtMs', 'updatedBy', 'updatedAt']) &&
+             data.enabledGames is list && data.enabledGames.size() <= 20 &&
+             (!('disabledGames' in data) || (data.disabledGames is list && data.disabledGames.size() <= 20)) &&
+             (!('perGameReopenAtMs' in data) || (data.perGameReopenAtMs is map && data.perGameReopenAtMs.size() <= 20)) &&
              data.dualApprovalThresholdKs is int && data.dualApprovalThresholdKs >= 0 && data.dualApprovalThresholdKs <= 100000000 &&
              data.minStakeKs is int && data.minStakeKs >= 100 && data.minStakeKs <= 1000000 &&
              data.maxStakeKs is int && data.maxStakeKs >= data.minStakeKs && data.maxStakeKs <= 50000000 &&
@@ -488,22 +576,28 @@ service cloud.firestore {
 
     function isValidDirectMessage(data) {
       return data.keys().hasAll(['threadUserId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
-             data.keys().hasOnly(['threadUserId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['threadUserId', 'senderId', 'senderName', 'senderRole', 'text', 'messageType', 'audioBase64', 'audioDurationSec', 'createdAt']) &&
              data.threadUserId is string && isValidId(data.threadUserId) &&
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              data.senderRole in ['customer', 'admin'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             (!('messageType' in data) || data.messageType in ['text', 'audio']) &&
+             (!('audioBase64' in data) || (data.audioBase64 is string && data.audioBase64.size() <= 180000)) &&
+             (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 60)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidGroupMessage(data) {
       return data.keys().hasAll(['senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
-             data.keys().hasOnly(['senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['senderId', 'senderName', 'senderRole', 'text', 'messageType', 'audioBase64', 'audioDurationSec', 'createdAt']) &&
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              data.senderRole in ['customer', 'admin'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             (!('messageType' in data) || data.messageType in ['text', 'audio']) &&
+             (!('audioBase64' in data) || (data.audioBase64 is string && data.audioBase64.size() <= 180000)) &&
+             (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 60)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -554,8 +648,31 @@ service cloud.firestore {
              d.totalWonKs == (prev.get('totalWonKs', 0) + roundData.payoutKs);
     }
 
+    function matchesCashOutOrder(d, prev, uid, nextOrder, prevOrder) {
+      return prevOrder.userId == uid &&
+             prevOrder.status in ['pending', 'accepted'] &&
+             prevOrder.get('cashedOut', false) == false &&
+             nextOrder.userId == uid &&
+             nextOrder.status == 'won' &&
+             nextOrder.get('cashedOut', false) == true &&
+             nextOrder.actualPayoutKs >= 100 &&
+             nextOrder.actualPayoutKs <= prevOrder.potentialPayoutKs &&
+             d.balanceKs == (prev.get('balanceKs', 0) + nextOrder.actualPayoutKs) &&
+             d.totalWonKs == (prev.get('totalWonKs', 0) + nextOrder.actualPayoutKs) &&
+             d.activeStakeKs == (prev.get('activeStakeKs', 0) >= prevOrder.stakeKs ? prev.get('activeStakeKs', 0) - prevOrder.stakeKs : 0);
+    }
+
     function isOwnerSelfUserUpdate(d, prev, changed) {
-      return changed.hasOnly(['displayName', 'email', 'isOnline', 'lastSeenAt', 'securityPinHash', 'updatedAt']) ||
+      return changed.hasOnly(['displayName', 'email', 'isOnline', 'lastSeenAt', 'activityStatus', 'currentActivityLabel', 'securityPinHash', 'updatedAt']) ||
+             (changed.hasOnly(['referralCode', 'deviceId', 'updatedAt']) &&
+              (prev.get('referralCode', '') == '' || d.get('referralCode', '') == prev.get('referralCode', '')) &&
+              (prev.get('deviceId', '') == '' || d.get('deviceId', '') == prev.get('deviceId', ''))) ||
+             (changed.hasOnly(['referredByUid', 'referredByCode', 'deviceId', 'updatedAt']) &&
+              prev.get('referredByUid', '') == '' &&
+              d.get('referredByUid', '') != '' &&
+              d.get('referredByUid', '') != request.auth.uid &&
+              d.get('referredByCode', '') != '' &&
+              existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))) ||
              (prev.get('isLocked', false) == false && (
                (changed.hasOnly(['balanceKs', 'activeStakeKs', 'updatedAt']) &&
                 d.balanceKs < prev.get('balanceKs', 0) &&
@@ -573,31 +690,50 @@ service cloud.firestore {
                 isValidId(d.lastRoundId) &&
                 d.lastRoundId != prev.get('lastRoundId', '') &&
                 existsAfter(/databases/$(database)/documents/mini_game_rounds/$(d.lastRoundId)) &&
-                matchesMiniGameRound(d, prev, request.auth.uid, getAfter(/databases/$(database)/documents/mini_game_rounds/$(d.lastRoundId)).data))
+                matchesMiniGameRound(d, prev, request.auth.uid, getAfter(/databases/$(database)/documents/mini_game_rounds/$(d.lastRoundId)).data)) ||
+               (changed.hasOnly(['balanceKs', 'activeStakeKs', 'totalWonKs', 'lastCashOutOrderId', 'updatedAt']) &&
+                'lastCashOutOrderId' in d &&
+                d.lastCashOutOrderId is string &&
+                isValidId(d.lastCashOutOrderId) &&
+                d.lastCashOutOrderId != prev.get('lastCashOutOrderId', '') &&
+                existsAfter(/databases/$(database)/documents/orders/$(d.lastCashOutOrderId)) &&
+                matchesCashOutOrder(
+                  d, prev, request.auth.uid,
+                  getAfter(/databases/$(database)/documents/orders/$(d.lastCashOutOrderId)).data,
+                  get(/databases/$(database)/documents/orders/$(d.lastCashOutOrderId)).data
+                ))
              ));
     }
 
-    function canSecondAdminUpdateUser(adm, changed) {
+    function canSecondAdminUpdateUser(adm, d, prev, changed) {
       return adm.get('status', 'active') == 'active' && (
         adm.role == 'owner' ||
         ('permissions' in adm && (
           (changed.hasOnly(['isLocked', 'isHidden', 'updatedAt']) && adm.permissions.get('canLockUsers', false) == true) ||
           (changed.hasOnly(['balanceKs', 'updatedAt']) && adm.permissions.get('canApproveWallet', false) == true) ||
+          (changed.hasOnly(['rewardPoints', 'updatedAt']) &&
+           adm.permissions.get('canApproveWallet', false) == true &&
+           d.rewardPoints >= prev.get('rewardPoints', 0) &&
+           (d.rewardPoints - prev.get('rewardPoints', 0)) <= 10000) ||
+          (changed.hasOnly(['balanceKs', 'rewardPoints', 'referralRewardGranted', 'updatedAt']) &&
+           adm.permissions.get('canApproveWallet', false) == true &&
+           d.rewardPoints >= prev.get('rewardPoints', 0) &&
+           (d.rewardPoints - prev.get('rewardPoints', 0)) <= 10000) ||
           (changed.hasOnly(['balanceKs', 'activeStakeKs', 'totalWonKs', 'rewardPoints', 'updatedAt']) && adm.permissions.get('canManageOrders', false) == true) ||
           (changed.hasOnly(['balanceKs', 'rewardPoints', 'updatedAt']) && adm.permissions.get('canAdjustBalance', false) == true)
         ))
       );
     }
 
-    function canAdminUpdateUser(changed) {
+    function canAdminUpdateUser(d, prev, changed) {
       return isBootstrappedAdmin() || (
-        hasAdminDoc() && canSecondAdminUpdateUser(adminDoc(), changed)
+        hasAdminDoc() && canSecondAdminUpdateUser(adminDoc(), d, prev, changed)
       );
     }
 
     function canUpdateUserDoc(userId, d, prev, changed) {
       return (request.auth.uid == userId && isOwnerSelfUserUpdate(d, prev, changed)) ||
-             canAdminUpdateUser(changed);
+             canAdminUpdateUser(d, prev, changed);
     }
 
     match /users/{userId} {
@@ -608,7 +744,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'balanceKs', 'rewardPoints', 'activeStakeKs', 'totalWonKs', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'balanceKs', 'rewardPoints', 'activeStakeKs', 'totalWonKs', 'isOnline', 'lastSeenAt', 'isLocked', 'isHidden', 'forceLogoutAtMs', 'securityPinHash', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'balanceKs', 'rewardPoints', 'activeStakeKs', 'totalWonKs', 'isOnline', 'lastSeenAt', 'isLocked', 'isHidden', 'forceLogoutAtMs', 'securityPinHash', 'referralCode', 'deviceId', 'activityStatus', 'currentActivityLabel', 'createdAt', 'updatedAt']) &&
                        incoming().balanceKs == 0 &&
                        incoming().rewardPoints == 0 &&
                        incoming().activeStakeKs == 0 &&
@@ -759,16 +895,20 @@ service cloud.firestore {
                        isUserNotLocked(request.auth.uid) &&
                        incoming().userId == request.auth.uid && (
                          incoming().status == 'pending' ||
-                         (incoming().status == 'accepted' &&
-                          exists(/databases/$(database)/documents/app_settings/betting_config) &&
-                          get(/databases/$(database)/documents/app_settings/betting_config).data.get('autoAcceptOrders', false) == true)
+                         (incoming().status == 'accepted' && (
+                           (exists(/databases/$(database)/documents/app_settings/betting_config) &&
+                            get(/databases/$(database)/documents/app_settings/betting_config).data.get('autoAcceptOrders', false) == true) ||
+                           (incoming().orderType in ['two_d', 'three_d'] &&
+                            exists(/databases/$(database)/documents/app_settings/lottery_2d3d_config) &&
+                            get(/databases/$(database)/documents/app_settings/lottery_2d3d_config).data.get('autoAcceptLotteryOrders', false) == true)
+                         ))
                        ) &&
                        incoming().actualPayoutKs == 0 &&
                        incoming().settledBy == '' &&
                        incoming().adminNote == '' &&
                        incoming().get('isHidden', false) == false &&
                        incoming().keys().hasAll(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'drawRound', 'stakeKs', 'multiplier', 'potentialPayoutKs', 'actualPayoutKs', 'status', 'adminNote', 'settledBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'pickKeys', 'drawRound', 'stakeKs', 'multiplier', 'potentialPayoutKs', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'status', 'adminNote', 'settledBy', 'isHidden', 'matchKickoffMs', 'matchKickoffText', 'scanAtMs', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'pickKeys', 'drawRound', 'stakeKs', 'multiplier', 'potentialPayoutKs', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'status', 'adminNote', 'settledBy', 'cashedOut', 'isHidden', 'matchKickoffMs', 'matchKickoffText', 'scanAtMs', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(orderId) &&
                        isValidOrder(incoming()) &&
@@ -776,7 +916,21 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          isOwnerAdmin() ||
                          (hasAdminPerm('canManageOrders') &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'adminNote', 'settledBy', 'isHidden', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'adminNote', 'settledBy', 'isHidden', 'updatedAt'])) ||
+                         (existing().userId == request.auth.uid &&
+                          isUserNotLocked(request.auth.uid) &&
+                          existing().status in ['pending', 'accepted'] &&
+                          existing().get('cashedOut', false) == false &&
+                          existing().orderType in ['parlay', 'one_express', 'five_five_five'] &&
+                          existing().matchIds.size() >= 2 &&
+                          (!exists(/databases/$(database)/documents/app_settings/betting_config) ||
+                           get(/databases/$(database)/documents/app_settings/betting_config).data.get('cashOutEnabled', true) == true) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOut', 'actualPayoutKs', 'adminNote', 'settledBy', 'updatedAt']) &&
+                          incoming().status == 'won' &&
+                          incoming().get('cashedOut', false) == true &&
+                          incoming().settledBy == request.auth.uid &&
+                          incoming().actualPayoutKs >= 100 &&
+                          incoming().actualPayoutKs <= existing().potentialPayoutKs)
                        );
       allow delete: if isSignedIn() &&
                        isValidId(orderId) && (
@@ -810,14 +964,14 @@ service cloud.firestore {
                        incoming().adminNote == '' &&
                        incoming().get('isHidden', false) == false &&
                        incoming().keys().hasAll(['userId', 'customerName', 'requestType', 'amountKs', 'channel', 'referenceNote', 'status', 'adminNote', 'processedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'customerName', 'requestType', 'amountKs', 'channel', 'referenceNote', 'receiptImageBase64', 'status', 'adminNote', 'processedBy', 'ratePercent', 'rateMode', 'netAmountKs', 'isHidden', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'customerName', 'requestType', 'amountKs', 'channel', 'referenceNote', 'receiptImageBase64', 'targetAdminId', 'targetAdminName', 'paymentAccountId', 'status', 'adminNote', 'processedBy', 'ratePercent', 'rateMode', 'netAmountKs', 'isHidden', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(requestId) &&
                        isValidWalletRequest(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
                          isOwnerAdmin() ||
-                         (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'processedBy', 'netAmountKs', 'isHidden', 'updatedAt']) && (
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'processedBy', 'netAmountKs', 'targetAdminId', 'targetAdminName', 'isHidden', 'updatedAt']) && (
                            (existing().status == 'pending' && hasAdminPerm('canApproveWallet')) ||
                            (hasAdminPerm('canApproveWallet') && incoming().diff(existing()).affectedKeys().hasOnly(['isHidden', 'updatedAt']))
                          ))
@@ -895,6 +1049,11 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['userId', 'txType', 'direction', 'amountKs', 'title', 'balanceAfterKs', 'isHidden', 'createdAt', 'updatedAt']) && (
                          (incoming().userId == request.auth.uid &&
                           incoming().txType in ['order_stake', 'point_exchange', 'withdraw', 'mini_game_stake', 'mini_game_win']) ||
+                         (incoming().userId == request.auth.uid &&
+                          incoming().txType == 'order_win' &&
+                          existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('lastCashOutOrderId', '') !=
+                            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('lastCashOutOrderId', '')) ||
                          isActiveAdmin()
                        );
       allow update: if isOwnerAdmin() &&
@@ -906,7 +1065,7 @@ service cloud.firestore {
     }
 
     match /app_settings/{settingId} {
-      allow get: if isSignedIn() && settingId in ['wallet_config', 'board_config', 'betting_config', 'app_update', 'system_config', 'security_config', 'branding_config', 'mini_game_control', 'lottery_2d3d_config'];
+      allow get: if isSignedIn() && settingId in ['wallet_config', 'board_config', 'betting_config', 'app_update', 'system_config', 'security_config', 'branding_config', 'mini_game_control', 'lottery_2d3d_config', 'referral_config'];
       allow list: if isSignedIn();
       allow create, update: if isActiveAdmin() && (
                               (settingId == 'wallet_config' && hasAdminPerm('canEditWalletRates') && isValidWalletConfig(incoming())) ||
@@ -917,9 +1076,70 @@ service cloud.firestore {
                               (settingId == 'security_config' && isOwnerAdmin() && isValidSecurityConfig(incoming())) ||
                               (settingId == 'branding_config' && isOwnerAdmin() && isValidBrandingConfig(incoming())) ||
                               (settingId == 'mini_game_control' && isOwnerAdmin() && isValidMiniGameControlConfig(incoming())) ||
-                              (settingId == 'lottery_2d3d_config' && hasAdminPerm('canManage2D3DRoom') && isValidLottery2D3DConfig(incoming()))
+                              (settingId == 'lottery_2d3d_config' && hasAdminPerm('canManage2D3DRoom') && isValidLottery2D3DConfig(incoming())) ||
+                              (settingId == 'referral_config' && isOwnerAdmin() && isValidReferralConfig(incoming()))
                             );
       allow delete: if false;
+    }
+
+    match /referrals/{refereeUid} {
+      allow get: if isSignedIn() && isValidId(refereeUid) && (
+        request.auth.uid == refereeUid ||
+        (resource != null && resource.data.referrerUid == request.auth.uid) ||
+        isActiveAdmin()
+      );
+      allow list: if isSignedIn() && (
+        isActiveAdmin() ||
+        resource.data.referrerUid == request.auth.uid ||
+        resource.data.refereeUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(refereeUid) &&
+                       request.auth.uid == refereeUid &&
+                       incoming().refereeUid == request.auth.uid &&
+                       incoming().referrerUid != request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().rewardPointsReferrer == 0 &&
+                       incoming().rewardPointsReferee == 0 &&
+                       isValidReferralRecord(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(refereeUid) &&
+                       hasAdminPerm('canApproveWallet') &&
+                       existing().status == 'pending' &&
+                       incoming().status == 'completed' &&
+                       incoming().refereeUid == existing().refereeUid &&
+                       incoming().referrerUid == existing().referrerUid &&
+                       incoming().referrerCode == existing().referrerCode &&
+                       incoming().deviceHash == existing().deviceHash &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidReferralRecord(incoming());
+      allow delete: if isOwnerAdmin() && isValidId(refereeUid);
+    }
+
+    match /device_claims/{deviceHash} {
+      allow get: if isSignedIn() && isValidId(deviceHash) && (
+        resource == null ||
+        resource.data.userId == request.auth.uid ||
+        isActiveAdmin()
+      );
+      allow list: if isActiveAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(deviceHash) &&
+                       incoming().deviceHash == deviceHash &&
+                       incoming().userId == request.auth.uid &&
+                       isValidDeviceClaim(incoming());
+      allow update, delete: if false;
+    }
+
+    match /referral_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isActiveAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(code) &&
+                       incoming().code == code &&
+                       incoming().ownerUid == request.auth.uid &&
+                       isValidReferralCodeDoc(incoming());
+      allow update, delete: if isOwnerAdmin() && isValidId(code);
     }
 
     match /lottery_calendar/{docId} {

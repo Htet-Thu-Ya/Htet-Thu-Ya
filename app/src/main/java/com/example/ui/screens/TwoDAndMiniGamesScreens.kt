@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.betting.MiniGameEngine
 import com.example.data.model.Live2DStatus
+import com.example.data.model.Lottery2D3DControlConfig
 import com.example.data.model.LotteryDraw
 import com.example.data.model.MiniGameControlConfig
 import com.example.data.model.MiniGameRound
@@ -125,6 +126,7 @@ fun TwoDLotteryScreen(
     live2DStatus: Live2DStatus?,
     balanceKs: Long,
     systemGameConfig: SystemGameConfig,
+    lottery2D3DConfig: Lottery2D3DControlConfig = Lottery2D3DControlConfig(),
     busy: Boolean,
     embeddedInHub: Boolean = false,
     onRefreshLive2D: () -> Unit,
@@ -162,6 +164,36 @@ fun TwoDLotteryScreen(
     }
     var selectedSession by remember { mutableStateOf(initialSession) }
 
+    val morningCutoffMs = remember(nowMs / 60_000L, lottery2D3DConfig.morningCutoffMinutes) {
+        val cutoffMins = lottery2D3DConfig.morningCutoffMinutes.coerceIn(0, 120)
+        Calendar.getInstance(TimeZone.getTimeZone("Asia/Yangon")).apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 1)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MINUTE, -cutoffMins)
+        }.timeInMillis
+    }
+    val eveningCutoffMs = remember(nowMs / 60_000L, lottery2D3DConfig.eveningCutoffMinutes) {
+        val cutoffMins = lottery2D3DConfig.eveningCutoffMinutes.coerceIn(0, 120)
+        Calendar.getInstance(TimeZone.getTimeZone("Asia/Yangon")).apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 16)
+            set(Calendar.MINUTE, 30)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MINUTE, -cutoffMins)
+        }.timeInMillis
+    }
+    val activeCutoffMs = if (selectedSession == "1201") morningCutoffMs else eveningCutoffMs
+    val sessionPastCutoff = nowMs >= activeCutoffMs
+    val hotSet = remember(lottery2D3DConfig.hotNumbers2D) {
+        lottery2D3DConfig.hotNumbers2D.map { it.trim().padStart(2, '0') }.filter { it.length == 2 }.toSet()
+    }
+    val selectedHasHot = selectedNumbers.any { it in hotSet }
+    val breakLimit2D = lottery2D3DConfig.breakLimit2DKs.coerceAtLeast(0L)
+
     val twoDDraws = when (drawsState) {
         is UiState.Success -> drawsState.data.filter { it.drawType == "2d" }
         else -> emptyList()
@@ -191,9 +223,9 @@ fun TwoDLotteryScreen(
         "2D ညနေ (4:30 PM) • $todayIso"
     }
     val sessionCloseLabel = if (selectedSession == "1201") {
-        morningOpenDraw?.closeTimeLabel ?: "11:55 AM Close"
+        morningOpenDraw?.closeTimeLabel ?: "ပိတ်မည့်အချိန်: ${MyanmarTimeUtil.formatEpochDateTime(morningCutoffMs)}"
     } else {
-        eveningOpenDraw?.closeTimeLabel ?: "3:55 PM Close"
+        eveningOpenDraw?.closeTimeLabel ?: "ပိတ်မည့်အချိန်: ${MyanmarTimeUtil.formatEpochDateTime(eveningCutoffMs)}"
     }
 
     val drawMultiplier = selectedOpenDraw?.payoutMultiplier ?: systemGameConfig.twoDPayoutMultiplier
@@ -201,10 +233,14 @@ fun TwoDLotteryScreen(
     val totalStake = stakePerNumber * selectedNumbers.size
     val minStake = systemGameConfig.minStakeKs.coerceAtLeast(100L)
     val maxStake = systemGameConfig.maxStakeKs.coerceAtLeast(minStake)
+    val withinBreakLimit = breakLimit2D <= 0L || stakePerNumber <= breakLimit2D
 
     val canSubmit = !busy &&
         !isGamesPaused &&
         !sessionExplicitlyClosed &&
+        !sessionPastCutoff &&
+        !selectedHasHot &&
+        withinBreakLimit &&
         selectedNumbers.isNotEmpty() &&
         stakePerNumber >= 100L &&
         totalStake in minStake..maxStake &&
@@ -410,11 +446,40 @@ fun TwoDLotteryScreen(
                         }
 
                         Text(
-                            text = if (sessionExplicitlyClosed) "ဤအကြိမ်အတွက် ထီပိတ်ထားပါသည် • လက်ကျန်: ${formatKs(balanceKs)}"
-                            else "ပိတ်ချိန်: $sessionCloseLabel • လက်ကျန်: ${formatKs(balanceKs)}",
-                            color = if (sessionExplicitlyClosed) AdminCrimson else InkMuted,
-                            style = MaterialTheme.typography.bodyMedium
+                            text = when {
+                                sessionExplicitlyClosed -> "ဤအကြိမ်အတွက် ထီပိတ်ထားပါသည် • လက်ကျန်: ${formatKs(balanceKs)}"
+                                sessionPastCutoff -> "ထီပိတ်ချိန် ကျော်လွန်ပြီးဖြစ်သည် • လက်ကျန်: ${formatKs(balanceKs)}"
+                                else -> "ပိတ်ရန်ကျန်: ${MyanmarTimeUtil.formatFullCountdown(activeCutoffMs, nowMs)} ($sessionCloseLabel) • လက်ကျန်: ${formatKs(balanceKs)}"
+                            },
+                            color = if (sessionExplicitlyClosed || sessionPastCutoff) AdminCrimson else PitchEmeraldDark,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (sessionPastCutoff || sessionExplicitlyClosed) FontWeight.Bold else FontWeight.SemiBold
                         )
+                        if (hotSet.isNotEmpty() || breakLimit2D > 0L) {
+                            Surface(
+                                color = Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (hotSet.isNotEmpty()) {
+                                        Text(
+                                            text = "ဟော့/ပိတ်ဂဏန်း: ${hotSet.sorted().joinToString(", ")}",
+                                            color = Color(0xFFB45309),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (breakLimit2D > 0L) {
+                                        Text(
+                                            text = "၁ ကွက် အများဆုံး Limit: ${formatKs(breakLimit2D)}",
+                                            color = Color(0xFF92400E),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         // Quick numeric input + R toggle
                         Row(
@@ -527,25 +592,36 @@ fun TwoDLotteryScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     rowNums.forEach { num ->
+                                        val isHot = num in hotSet
                                         val isSel = selectedNumbers.contains(num)
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(36.dp)
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(if (isSel) PitchEmeraldDark else Color(0xFFE7ECE9))
+                                                .background(
+                                                    when {
+                                                        isHot -> Color(0xFFFEE2E2)
+                                                        isSel -> PitchEmeraldDark
+                                                        else -> Color(0xFFE7ECE9)
+                                                    }
+                                                )
                                                 .border(
-                                                    width = if (isSel) 1.5.dp else 0.5.dp,
-                                                    color = if (isSel) ChampionshipGold else PearlCardBorder,
+                                                    width = if (isSel || isHot) 1.5.dp else 0.5.dp,
+                                                    color = when {
+                                                        isHot -> AdminCrimson
+                                                        isSel -> ChampionshipGold
+                                                        else -> PearlCardBorder
+                                                    },
                                                     shape = RoundedCornerShape(6.dp)
                                                 )
-                                                .clickable {
+                                                .clickable(enabled = !isHot) {
                                                     if (isSel) selectedNumbers.remove(num)
                                                     else {
                                                         selectedNumbers.add(num)
                                                         if (includeReverse) {
                                                             val rev = num.reversed()
-                                                            if (!selectedNumbers.contains(rev)) selectedNumbers.add(rev)
+                                                            if (rev !in hotSet && !selectedNumbers.contains(rev)) selectedNumbers.add(rev)
                                                         }
                                                     }
                                                 }
@@ -553,11 +629,16 @@ fun TwoDLotteryScreen(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = num,
-                                                color = if (isSel) Color.White else InkDark,
+                                                text = if (isHot) "×$num" else num,
+                                                color = when {
+                                                    isHot -> AdminCrimson
+                                                    isSel -> Color.White
+                                                    else -> InkDark
+                                                },
                                                 fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                                fontSize = if (isHot) 10.sp else 12.sp,
+                                                fontWeight = if (isSel || isHot) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
                                             )
                                         }
                                     }

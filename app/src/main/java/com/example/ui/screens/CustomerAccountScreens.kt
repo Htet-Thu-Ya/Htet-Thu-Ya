@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.betting.CashOutQuote
 import com.example.data.model.BetOrder
 import com.example.data.model.BrandingConfig
 import com.example.data.model.LeaderboardEntry
@@ -112,8 +114,11 @@ fun OrdersHistoryScreen(
     activeOnly: Boolean,
     ordersState: UiState<List<BetOrder>>,
     matchesState: UiState<List<SportMatch>> = UiState.Success(emptyList()),
+    embedded: Boolean = false,
+    evaluateCashOutQuote: (BetOrder) -> CashOutQuote? = { null },
+    onCashOutOrder: (BetOrder) -> Unit = {},
     onRefreshLiveScores: () -> Unit = {},
-    onBack: () -> Unit,
+    onBack: () -> Unit = {},
     onDeleteOrder: (String) -> Unit = {},
     onClearCompletedOrders: (List<String>) -> Unit = {}
 ) {
@@ -132,12 +137,9 @@ fun OrdersHistoryScreen(
         }
     }
 
-    Scaffold(
-        containerColor = DeepPitchBg,
-        topBar = { SubScreenTopBar(title = title, onBack = onBack) }
-    ) { padding ->
+    val ordersBody: @Composable (Modifier) -> Unit = { containerMod ->
         Box(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = containerMod.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
             when (ordersState) {
@@ -209,10 +211,13 @@ fun OrdersHistoryScreen(
                                     }
                                 }
                                 items(filtered, key = { "${it.id}_${tickerNowMs / 15000L}" }) { order ->
+                                    val quote = if (activeOnly) evaluateCashOutQuote(order) else null
                                     OrderSlipCard(
                                         order = order,
                                         isAdminView = false,
                                         matchesById = matchesById,
+                                        cashOutQuote = quote,
+                                        onCashOut = if (activeOnly && quote != null) onCashOutOrder else null,
                                         onDeleteOrder = if (!activeOnly) { target -> deletingOrder = target } else null
                                     )
                                 }
@@ -249,6 +254,16 @@ fun OrdersHistoryScreen(
             }
         }
     }
+    if (embedded) {
+        ordersBody(Modifier)
+    } else {
+        Scaffold(
+            containerColor = DeepPitchBg,
+            topBar = { SubScreenTopBar(title = title, onBack = onBack) }
+        ) { padding ->
+            ordersBody(Modifier.padding(padding))
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -261,9 +276,19 @@ fun WalletLedgerScreen(
     brandingConfig: BrandingConfig = BrandingConfig(),
     supportAgents: List<SupportAgentProfile> = emptyList(),
     paymentAccounts: List<PaymentAccount> = emptyList(),
+    embedded: Boolean = false,
     busy: Boolean,
-    onBack: () -> Unit,
-    onSubmitWalletRequest: (requestType: String, amountKs: Long, channel: String, referenceNote: String, receiptImageBase64: String) -> Unit
+    onBack: () -> Unit = {},
+    onSubmitWalletRequest: (
+        requestType: String,
+        amountKs: Long,
+        channel: String,
+        referenceNote: String,
+        receiptImageBase64: String,
+        targetAdminId: String,
+        targetAdminName: String,
+        paymentAccountId: String
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -275,6 +300,9 @@ fun WalletLedgerScreen(
     var receiptImageBase64 by remember { mutableStateOf("") }
     var previewReceiptBase64 by remember { mutableStateOf<String?>(null) }
     var copiedAccountId by remember { mutableStateOf<String?>(null) }
+    var selectedPaymentAccountId by remember { mutableStateOf("") }
+    var selectedTargetAdminId by remember { mutableStateOf("") }
+    var selectedTargetAdminName by remember { mutableStateOf("") }
     var showAgentsCard by remember { mutableStateOf(true) }
     var showAccountsCard by remember { mutableStateOf(true) }
     var showRequestHistory by remember { mutableStateOf(true) }
@@ -299,6 +327,18 @@ fun WalletLedgerScreen(
     val activeAgents = remember(supportAgents) {
         supportAgents.filter { it.active }
     }
+    val selectableSecondAdmins = remember(activeAgents, activePaymentAccounts) {
+        val map = linkedMapOf<String, String>()
+        activeAgents.filter { it.role != "owner" && it.adminUid.isNotBlank() }.forEach { ag ->
+            map[ag.adminUid] = ag.displayName.ifBlank { "Second Admin" }
+        }
+        activePaymentAccounts.filter { it.ownerAdminId.isNotBlank() }.forEach { acc ->
+            if (!map.containsKey(acc.ownerAdminId)) {
+                map[acc.ownerAdminId] = acc.ownerAdminName.ifBlank { "Second Admin" }
+            }
+        }
+        map.entries.map { it.key to it.value }
+    }
     val channelOptions = remember(activePaymentAccounts) {
         (activePaymentAccounts.map { it.providerName } + listOf("KBZPay", "WavePay", "CB Pay", "Cash"))
             .filter { it.isNotBlank() }
@@ -315,14 +355,9 @@ fun WalletLedgerScreen(
     val activeMode = if (reqType == "topup") walletConfig.depositMode else walletConfig.withdrawMode
     val netPreviewKs = if (reqType == "topup") walletConfig.computeNetTopup(parsedAmt) else walletConfig.computeNetWithdraw(parsedAmt)
 
-    Scaffold(
-        containerColor = DeepPitchBg,
-        topBar = { SubScreenTopBar(title = "ငွေစာရင်း (Wallet)", onBack = onBack, brandingConfig = brandingConfig) }
-    ) { padding ->
+    val ledgerBody: @Composable (Modifier) -> Unit = { containerMod ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = containerMod.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             TabRow(
@@ -465,10 +500,19 @@ fun WalletLedgerScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         activePaymentAccounts.forEach { acc ->
+                                            val isSelectedAcc = selectedPaymentAccountId == acc.id
                                             Surface(
-                                                color = Color(0xFF1E372D),
+                                                color = if (isSelectedAcc) Color(0xFF234738) else Color(0xFF1E372D),
+                                                border = if (isSelectedAcc) BorderStroke(1.5.dp, ChampionshipGold) else null,
                                                 shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        selectedPaymentAccountId = acc.id
+                                                        channel = acc.providerName
+                                                        selectedTargetAdminId = acc.ownerAdminId
+                                                        selectedTargetAdminName = acc.ownerAdminName
+                                                    }
                                             ) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -502,7 +546,10 @@ fun WalletLedgerScreen(
                                                         onClick = {
                                                             clipboard.setText(AnnotatedString(acc.accountNumber))
                                                             copiedAccountId = acc.id
+                                                            selectedPaymentAccountId = acc.id
                                                             channel = acc.providerName
+                                                            selectedTargetAdminId = acc.ownerAdminId
+                                                            selectedTargetAdminName = acc.ownerAdminName
                                                         }
                                                     ) {
                                                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = ChampionshipGold, modifier = Modifier.size(16.dp))
@@ -559,6 +606,42 @@ fun WalletLedgerScreen(
                                             onClick = { channel = ch },
                                             label = { Text(ch) }
                                         )
+                                    }
+                                }
+                                if (selectableSecondAdmins.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "တာဝန်ခံ Admin ရွေးရန်:",
+                                        color = InkMuted,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = selectedTargetAdminId.isBlank(),
+                                            onClick = {
+                                                selectedTargetAdminId = ""
+                                                selectedTargetAdminName = ""
+                                                selectedPaymentAccountId = ""
+                                            },
+                                            label = { Text("Main Admin") }
+                                        )
+                                        selectableSecondAdmins.forEach { (admId, admName) ->
+                                            FilterChip(
+                                                selected = selectedTargetAdminId == admId,
+                                                onClick = {
+                                                    selectedTargetAdminId = admId
+                                                    selectedTargetAdminName = admName
+                                                    if (selectedPaymentAccountId.isNotBlank()) {
+                                                        val curAcc = activePaymentAccounts.firstOrNull { it.id == selectedPaymentAccountId }
+                                                        if (curAcc != null && curAcc.ownerAdminId != admId) {
+                                                            selectedPaymentAccountId = ""
+                                                        }
+                                                    }
+                                                },
+                                                label = { Text(admName) }
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -648,7 +731,16 @@ fun WalletLedgerScreen(
                                 Button(
                                     onClick = {
                                         val noteToSend = refNote.trim().ifBlank { "ပြေစာဓာတ်ပုံ ပူးတွဲထားသည်" }
-                                        onSubmitWalletRequest(reqType, parsedAmt, channel, noteToSend, receiptImageBase64)
+                                        onSubmitWalletRequest(
+                                            reqType,
+                                            parsedAmt,
+                                            channel,
+                                            noteToSend,
+                                            receiptImageBase64,
+                                            selectedTargetAdminId,
+                                            selectedTargetAdminName,
+                                            selectedPaymentAccountId
+                                        )
                                         refNote = ""
                                         receiptImageBase64 = ""
                                     },
@@ -788,6 +880,16 @@ fun WalletLedgerScreen(
                     }
                 }
             }
+        }
+    }
+    if (embedded) {
+        ledgerBody(Modifier)
+    } else {
+        Scaffold(
+            containerColor = DeepPitchBg,
+            topBar = { SubScreenTopBar(title = "ငွေစာရင်း (Wallet)", onBack = onBack, brandingConfig = brandingConfig) }
+        ) { padding ->
+            ledgerBody(Modifier.padding(padding))
         }
     }
 

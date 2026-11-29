@@ -7,6 +7,7 @@ import com.example.data.firebase.handleFirestoreError
 import com.example.data.betting.AutoSettleDecision
 import com.example.data.betting.AutoSettleEngine
 import com.example.data.betting.AutoSettleSummary
+import com.example.data.betting.CashOutQuote
 import com.example.data.model.AdminInvite
 import com.example.data.model.AdminMember
 import com.example.data.model.AdminPermissions
@@ -33,6 +34,8 @@ import com.example.data.model.LotteryDraw
 import com.example.data.model.MiniGameControlConfig
 import com.example.data.model.MiniGameRound
 import com.example.data.model.PaymentAccount
+import com.example.data.model.ReferralConfig
+import com.example.data.model.ReferralRecord
 import com.example.data.model.SecurityConfig
 import com.example.data.model.SportMatch
 import com.example.data.model.SupportAgentProfile
@@ -58,6 +61,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToLong
 
@@ -95,10 +99,22 @@ class HtetThuYaRepository(
         }
     }
 
+    private fun buildDeterministicReferralCode(uid: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(uid.toByteArray(Charsets.UTF_8))
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val sb = StringBuilder("LTY")
+        for (i in 0 until 6) {
+            val idx = (digest[i].toInt() and 0xFF) % alphabet.length
+            sb.append(alphabet[idx])
+        }
+        return sb.toString()
+    }
+
     suspend fun ensureUserInitialized(
         userId: String,
         rawDisplayName: String,
-        rawEmail: String = ""
+        rawEmail: String = "",
+        deviceIdHash: String = ""
     ): Result<Unit> {
         val userPath = "users/$userId"
         return try {
@@ -106,30 +122,38 @@ class HtetThuYaRepository(
             check(uid == userId) { "Signed-in user mismatch" }
             val safeName = rawDisplayName.trim().ifBlank { "Member" }.take(60)
             val safeEmail = rawEmail.trim().take(120)
+            val cleanDeviceId = deviceIdHash.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(128)
+            val defaultRefCode = buildDeterministicReferralCode(uid)
             val userRef = db.collection("users").document(uid)
             val lbRef = db.collection("leaderboard").document(uid)
             val userSnap = userRef.get().await()
+            val resolvedCode: String
             if (!userSnap.exists()) {
+                resolvedCode = defaultRefCode
                 val batch = db.batch()
-                batch.set(
-                    userRef,
-                    mapOf(
-                        "userId" to uid,
-                        "displayName" to safeName,
-                        "email" to safeEmail,
-                        "balanceKs" to 0L,
-                        "rewardPoints" to 0L,
-                        "activeStakeKs" to 0L,
-                        "totalWonKs" to 0L,
-                        "isOnline" to true,
-                        "lastSeenAt" to FieldValue.serverTimestamp(),
-                        "isLocked" to false,
-                        "forceLogoutAtMs" to 0L,
-                        "securityPinHash" to "",
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val newUserPayload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "email" to safeEmail,
+                    "balanceKs" to 0L,
+                    "rewardPoints" to 0L,
+                    "activeStakeKs" to 0L,
+                    "totalWonKs" to 0L,
+                    "isOnline" to true,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "isLocked" to false,
+                    "forceLogoutAtMs" to 0L,
+                    "securityPinHash" to "",
+                    "referralCode" to resolvedCode,
+                    "activityStatus" to "online",
+                    "currentActivityLabel" to "ပင်မစာမျက်နှာ",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (cleanDeviceId.isNotBlank()) {
+                    newUserPayload["deviceId"] = cleanDeviceId
+                }
+                batch.set(userRef, newUserPayload)
                 batch.set(
                     lbRef,
                     mapOf(
@@ -144,8 +168,12 @@ class HtetThuYaRepository(
                 batch.commit().await()
             } else {
                 val existingEmail = userSnap.getString("email").orEmpty()
+                val existingRefCode = userSnap.getString("referralCode").orEmpty().trim()
+                val existingDeviceId = userSnap.getString("deviceId").orEmpty().trim()
+                resolvedCode = existingRefCode.ifBlank { defaultRefCode }
                 val updateMap = mutableMapOf<String, Any>(
                     "isOnline" to true,
+                    "activityStatus" to "online",
                     "lastSeenAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -153,6 +181,19 @@ class HtetThuYaRepository(
                     updateMap["email"] = safeEmail
                 }
                 userRef.update(updateMap).await()
+
+                if (existingRefCode.isBlank() || (existingDeviceId.isBlank() && cleanDeviceId.isNotBlank())) {
+                    val refPatch = mutableMapOf<String, Any>(
+                        "referralCode" to resolvedCode,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (existingDeviceId.isBlank() && cleanDeviceId.isNotBlank()) {
+                        refPatch["deviceId"] = cleanDeviceId
+                    } else if (existingDeviceId.isNotBlank()) {
+                        refPatch["deviceId"] = existingDeviceId
+                    }
+                    runCatching { userRef.update(refPatch).await() }
+                }
 
                 val lbSnap = lbRef.get().await()
                 if (!lbSnap.exists()) {
@@ -168,6 +209,23 @@ class HtetThuYaRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                }
+            }
+
+            // Ensure referral_codes/{code} index exists for O(1) non-PII lookup
+            if (resolvedCode.isNotBlank()) {
+                val codeRef = db.collection("referral_codes").document(resolvedCode)
+                runCatching {
+                    val codeSnap = codeRef.get().await()
+                    if (!codeSnap.exists()) {
+                        codeRef.set(
+                            mapOf(
+                                "code" to resolvedCode,
+                                "ownerUid" to uid,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 }
             }
 
@@ -672,6 +730,39 @@ class HtetThuYaRepository(
         )
     }
 
+    fun observeReferralConfig(userId: String): Flow<ReferralConfig> = flow {
+        val path = "app_settings/referral_config"
+        emitAll(
+            db.collection("app_settings").document("referral_config")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(ReferralConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: ReferralConfig()
+                    } else ReferralConfig()
+                }
+                .wrapFirestoreCatch(OperationType.GET, path, userId)
+        )
+    }
+
+    fun observeReferrals(userId: String, isAdminViewer: Boolean): Flow<List<ReferralRecord>> = flow {
+        val uid = requireUserId()
+        check(uid == userId)
+        val query = if (isAdminViewer) {
+            db.collection("referrals")
+        } else {
+            db.collection("referrals").whereEqualTo("referrerUid", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(ReferralRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreCatch(OperationType.LIST, "referrals", uid)
+        )
+    }
+
     // --- CUSTOMER MUTATIONS ---
 
     suspend fun placeOrder(
@@ -686,7 +777,9 @@ class HtetThuYaRepository(
         autoAccept: Boolean = false,
         matchKickoffMs: Long = 0L,
         scanAtMs: Long = 0L,
-        matchKickoffText: String = ""
+        matchKickoffText: String = "",
+        bettingConfig: BettingConfig? = null,
+        lotteryConfig: Lottery2D3DControlConfig? = null
     ): Result<String> {
         val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val orderPath = "orders/$orderId"
@@ -697,13 +790,76 @@ class HtetThuYaRepository(
             require(stakeKs in 100L..10_000_000L) { "Stake must be between 100 and 10,000,000 Ks" }
             require(multiplier in 1.0..1000.0) { "Invalid multiplier" }
 
+            if (orderType == "parlay" && bettingConfig != null) {
+                val legCount = matchIds.size.coerceAtLeast(selections.size)
+                if (legCount < bettingConfig.minParlayLegs) {
+                    throw IllegalStateException("မောင်းအနည်းဆုံး ${bettingConfig.minParlayLegs} ပွဲ ရွေးချယ်ရပါမည်")
+                }
+                if (legCount > bettingConfig.maxParlayLegs) {
+                    throw IllegalStateException("မောင်းအများဆုံး ${bettingConfig.maxParlayLegs} ပွဲသာ ရွေးချယ်နိုင်ပါသည်")
+                }
+                if (stakeKs < bettingConfig.minParlayStakeKs) {
+                    throw IllegalStateException("မောင်းအနည်းဆုံး လောင်းငွေ ${bettingConfig.minParlayStakeKs} Ks ဖြစ်ပါသည်")
+                }
+                if (stakeKs > bettingConfig.maxParlayStakeKs) {
+                    throw IllegalStateException("မောင်းအများဆုံး လောင်းငွေ ${bettingConfig.maxParlayStakeKs} Ks ထက် မကျော်ရပါ")
+                }
+            }
+
+            if (orderType in listOf("two_d", "three_d") && lotteryConfig != null) {
+                val blockedList = if (orderType == "two_d") lotteryConfig.hotNumbers2D else lotteryConfig.hotNumbers3D
+                val cleanBlocked = blockedList.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                if (cleanBlocked.isNotEmpty()) {
+                    val hitHot = selections.firstOrNull { sel ->
+                        val digits = sel.substringBefore(" ").trim()
+                        digits in cleanBlocked || sel.trim() in cleanBlocked
+                    }
+                    if (hitHot != null) {
+                        throw IllegalStateException("ဟော့ဂဏန်း/ပိတ်ဂဏန်း ($hitHot) ဖြစ်သဖြင့် ထိုး၍မရပါ")
+                    }
+                }
+                val breakLimit = if (orderType == "two_d") lotteryConfig.breakLimit2DKs else lotteryConfig.breakLimit3DKs
+                if (breakLimit > 0L) {
+                    val userExistingRoundOrders = db.collection("orders")
+                        .whereEqualTo("userId", uid)
+                        .get()
+                        .await()
+                        .toObjects(BetOrder::class.java)
+                        .filter {
+                            it.orderType == orderType &&
+                                it.drawRound == drawRound &&
+                                it.status in listOf("pending", "accepted")
+                        }
+                    val perNumberStake = (stakeKs / selections.size.coerceAtLeast(1)).coerceAtLeast(1L)
+                    for (sel in selections) {
+                        val numKey = sel.substringBefore(" ").trim()
+                        val prevNumStake = userExistingRoundOrders
+                            .filter { ord -> ord.selections.any { it.substringBefore(" ").trim() == numKey } }
+                            .sumOf { ord -> ord.stakeKs / ord.selections.size.coerceAtLeast(1) }
+                        if (prevNumStake + perNumberStake > breakLimit) {
+                            throw IllegalStateException("ဂဏန်း $numKey သည် ဘရိတ်ကန့်သတ်ချက် (${breakLimit} Ks) ကျော်လွန်နေပါသည်")
+                        }
+                    }
+                }
+            }
+
             val safeName = customerName.trim().ifBlank { "Member" }.take(60)
             val safeSelections = selections.map { it.take(120) }
             val safeMatchIds = matchIds.take(15).map { it.take(128) }
             val safePickKeys = pickKeys.take(15).map { it.take(20) }
             val safeRound = drawRound.take(60)
             val safeKickoffText = matchKickoffText.trim().take(160)
-            val potentialPayout = (stakeKs * multiplier).roundToLong().coerceAtLeast(stakeKs)
+            val rawPotentialPayout = (stakeKs * multiplier).roundToLong().coerceAtLeast(stakeKs)
+            val potentialPayout = if (orderType == "parlay" && bettingConfig != null && bettingConfig.maxParlayPayoutKs > 0L) {
+                rawPotentialPayout.coerceAtMost(bettingConfig.maxParlayPayoutKs).coerceAtLeast(stakeKs)
+            } else {
+                rawPotentialPayout
+            }
+            val effectiveAutoAccept = if (orderType in listOf("two_d", "three_d") && lotteryConfig != null) {
+                autoAccept || lotteryConfig.autoAcceptLotteryOrders
+            } else {
+                autoAccept
+            }
 
             val userRef = db.collection("users").document(uid)
             val orderRef = db.collection("orders").document(orderId)
@@ -771,9 +927,10 @@ class HtetThuYaRepository(
                         "actualPayoutKs" to 0L,
                         "commissionPercent" to 0.0,
                         "commissionKs" to 0L,
-                        "status" to if (autoAccept) "accepted" else "pending",
+                        "status" to if (effectiveAutoAccept) "accepted" else "pending",
                         "adminNote" to "",
                         "settledBy" to "",
+                        "cashedOut" to false,
                         "isHidden" to false,
                         "matchKickoffMs" to matchKickoffMs.coerceAtLeast(0L),
                         "matchKickoffText" to safeKickoffText,
@@ -813,7 +970,10 @@ class HtetThuYaRepository(
         channel: String,
         referenceNote: String,
         walletConfig: WalletConfig = WalletConfig(),
-        receiptImageBase64: String = ""
+        receiptImageBase64: String = "",
+        targetAdminId: String = "",
+        targetAdminName: String = "",
+        paymentAccountId: String = ""
     ): Result<Unit> {
         val reqId = "wr_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val reqPath = "wallet_requests/$reqId"
@@ -827,13 +987,16 @@ class HtetThuYaRepository(
             require(safeRef.isNotBlank()) { "အထောက်အထား / ဖုန်းနံပါတ် ထည့်သွင်းပါ" }
             val safeName = customerName.trim().ifBlank { "Member" }.take(60)
             val safeReceipt = receiptImageBase64.trim().take(180_000)
+            val safeTargetAdminId = targetAdminId.trim().take(128)
+            val safeTargetAdminName = targetAdminName.trim().take(60)
+            val safePaymentAccountId = paymentAccountId.trim().take(128)
 
             val ratePercent = if (requestType == "topup") walletConfig.depositPercent else walletConfig.withdrawPercent
             val rateMode = if (ratePercent <= 0.0) "none" else if (requestType == "topup") walletConfig.depositMode else walletConfig.withdrawMode
             val netAmountKs = if (requestType == "topup") walletConfig.computeNetTopup(amountKs) else walletConfig.computeNetWithdraw(amountKs)
 
             val reqRef = db.collection("wallet_requests").document(reqId)
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "customerName" to safeName,
                 "requestType" to requestType,
@@ -850,6 +1013,9 @@ class HtetThuYaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (safeTargetAdminId.isNotBlank()) payload["targetAdminId"] = safeTargetAdminId
+            if (safeTargetAdminName.isNotBlank()) payload["targetAdminName"] = safeTargetAdminName
+            if (safePaymentAccountId.isNotBlank()) payload["paymentAccountId"] = safePaymentAccountId
 
             if (requestType == "withdraw") {
                 val userRef = db.collection("users").document(uid)
@@ -995,17 +1161,24 @@ class HtetThuYaRepository(
         }
     }
 
-    suspend fun updateOnlinePresence(isOnline: Boolean): Result<Unit> {
+    suspend fun updateOnlinePresence(
+        isOnline: Boolean,
+        activityStatus: String? = null,
+        currentActivityLabel: String? = null
+    ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val path = "users/$uid"
         return try {
-            db.collection("users").document(uid).update(
-                mapOf(
-                    "isOnline" to isOnline,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "isOnline" to isOnline,
+                "activityStatus" to (activityStatus?.takeIf { it in listOf("online", "playing", "offline") }
+                    ?: if (isOnline) "online" else "offline"),
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (currentActivityLabel != null) {
+                payload["currentActivityLabel"] = currentActivityLabel.trim().take(60)
+            }
+            db.collection("users").document(uid).update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1243,7 +1416,8 @@ class HtetThuYaRepository(
             val txRef = db.collection("transactions").document("tx_${UUID.randomUUID().toString().replace("-", "").take(16)}")
 
             val grossPayout = (customGrossPayoutKs ?: order.potentialPayoutKs).coerceIn(1L, 1_000_000_000L)
-            val appliedPct = (customCommissionPercent ?: bettingConfig.winCommissionPercent).coerceIn(0.0, 50.0)
+            val resolvedDefaultPct = bettingConfig.resolveCommissionPercent(order.orderType, order.matchIds.size)
+            val appliedPct = (customCommissionPercent ?: resolvedDefaultPct).coerceIn(0.0, 50.0)
             val (commissionKs, payout) = bettingConfig.computeCommissionAndNet(order.stakeKs, grossPayout, appliedPct)
             val bonusPts = (order.stakeKs / 100L).coerceAtLeast(10L)
             val noteSuffix = if (commissionKs > 0L) " (အကောက် ${appliedPct}% -${commissionKs} Ks)" else ""
@@ -1493,13 +1667,87 @@ class HtetThuYaRepository(
         }
     }
 
+    suspend fun cashOutParlayOrder(
+        order: BetOrder,
+        quote: CashOutQuote
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            val uid = requireUserId()
+            require(order.userId == uid) { "ကိုယ်ပိုင်အော်ဒါသာ Cash Out လုပ်နိုင်ပါသည်" }
+            require(quote.eligible && quote.payoutKs >= 100L && quote.payoutKs <= order.potentialPayoutKs) {
+                quote.reason.ifBlank { "Cash Out လုပ်၍မရသေးပါ" }
+            }
+            val orderRef = db.collection("orders").document(order.id)
+            val userRef = db.collection("users").document(uid)
+            val txRef = db.collection("transactions").document("tx_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+            db.runTransaction { tx ->
+                val ordSnap = tx.get(orderRef)
+                val userSnap = tx.get(userRef)
+                val curStatus = ordSnap.getString("status").orEmpty()
+                val alreadyCashedOut = ordSnap.getBoolean("cashedOut") ?: false
+                if (curStatus !in listOf("pending", "accepted") || alreadyCashedOut) {
+                    throw IllegalStateException("ဤအော်ဒါကို စာရင်းရှင်းပြီးသား ဖြစ်ပါသည်")
+                }
+                val curBalance = userSnap.getLong("balanceKs") ?: 0L
+                val curActive = userSnap.getLong("activeStakeKs") ?: 0L
+                val curWon = userSnap.getLong("totalWonKs") ?: 0L
+                val newBalance = curBalance + quote.payoutKs
+                val newActive = (curActive - order.stakeKs).coerceAtLeast(0L)
+                val newWon = curWon + quote.payoutKs
+                tx.update(
+                    orderRef,
+                    mapOf(
+                        "status" to "won",
+                        "cashedOut" to true,
+                        "actualPayoutKs" to quote.payoutKs,
+                        "adminNote" to "Cash Out ထုတ်ယူပြီး (${quote.wonLegsCount}/${quote.totalLegs} ပွဲနိုင်)".take(200),
+                        "settledBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "balanceKs" to newBalance,
+                        "activeStakeKs" to newActive,
+                        "totalWonKs" to newWon,
+                        "lastCashOutOrderId" to order.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to uid,
+                        "txType" to "order_win",
+                        "direction" to "credit",
+                        "amountKs" to quote.payoutKs,
+                        "title" to "${orderTypeLabel(order.orderType)} Cash Out ထုတ်ယူငွေ (${quote.wonLegsCount}/${quote.totalLegs} ပွဲနိုင်)".take(120),
+                        "balanceAfterKs" to newBalance,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun processWalletRequest(
         req: WalletRequest,
         approve: Boolean,
         adminNote: String,
         walletConfig: WalletConfig = WalletConfig(),
         isOwner: Boolean = true,
-        dualApprovalThresholdKs: Long = 300_000L
+        dualApprovalThresholdKs: Long = 300_000L,
+        overrideTargetAdminId: String = "",
+        overrideTargetAdminName: String = ""
     ): Result<Unit> {
         val path = "wallet_requests/${req.id}"
         return try {
@@ -1528,7 +1776,28 @@ class HtetThuYaRepository(
                 walletConfig.computeNetWithdraw(req.amountKs)
             }
 
-            val adminRef = db.collection("admins").document(adminUid)
+            val cleanOverrideId = overrideTargetAdminId.trim().take(128)
+            val cleanOverrideName = overrideTargetAdminName.trim().take(60)
+
+            // Pre-check referral eligibility outside transaction so collection query stays read-only before tx writes
+            var preReferredByUid = ""
+            var preReferrerCompletedCount = 0
+            if (nextStatus == "approved" && req.requestType == "topup") {
+                val preUserSnap = runCatching { userRef.get().await() }.getOrNull()
+                val refUid = preUserSnap?.getString("referredByUid").orEmpty().trim()
+                val alreadyGranted = preUserSnap?.getBoolean("referralRewardGranted") ?: false
+                if (refUid.isNotBlank() && refUid != req.userId && !alreadyGranted) {
+                    preReferredByUid = refUid
+                    preReferrerCompletedCount = runCatching {
+                        db.collection("referrals")
+                            .whereEqualTo("referrerUid", refUid)
+                            .whereEqualTo("status", "completed")
+                            .get()
+                            .await()
+                            .size()
+                    }.getOrDefault(0)
+                }
+            }
 
             db.runTransaction { tx ->
                 val reqSnap = tx.get(reqRef)
@@ -1542,7 +1811,63 @@ class HtetThuYaRepository(
 
                 val userSnap = tx.get(userRef)
                 val curBalance = userSnap.getLong("balanceKs") ?: 0L
-                val adminSnap = if (!isOwner && nextStatus == "approved") tx.get(adminRef) else null
+                val curRefereePts = userSnap.getLong("rewardPoints") ?: 0L
+                val userReferredByUid = userSnap.getString("referredByUid").orEmpty().trim()
+                val userReferralRewardGranted = userSnap.getBoolean("referralRewardGranted") ?: false
+
+                val existingTargetId = reqSnap.getString("targetAdminId").orEmpty().ifBlank { req.targetAdminId }.trim()
+                val existingTargetName = reqSnap.getString("targetAdminName").orEmpty().ifBlank { req.targetAdminName }.trim()
+                val existingPayAccId = reqSnap.getString("paymentAccountId").orEmpty().ifBlank { req.paymentAccountId }.trim()
+                val existingProcessedBy = reqSnap.getString("processedBy").orEmpty().ifBlank { req.processedBy }.trim()
+
+                var resolvedTargetAdminId = when {
+                    !isOwner -> adminUid
+                    cleanOverrideId.isNotBlank() -> cleanOverrideId
+                    existingTargetId.isNotBlank() -> existingTargetId
+                    curReqStatus == "awaiting_main_approval" &&
+                        existingProcessedBy.isNotBlank() &&
+                        existingProcessedBy != adminUid -> existingProcessedBy
+                    else -> ""
+                }
+                var resolvedTargetAdminName = when {
+                    !isOwner -> ""
+                    cleanOverrideId.isNotBlank() -> cleanOverrideName
+                    existingTargetId.isNotBlank() -> existingTargetName
+                    else -> ""
+                }
+
+                if (isOwner && resolvedTargetAdminId.isBlank() && existingPayAccId.isNotBlank()) {
+                    val paySnap = tx.get(db.collection("payment_accounts").document(existingPayAccId))
+                    val ownerId = paySnap.getString("ownerAdminId").orEmpty().trim()
+                    if (ownerId.isNotBlank()) {
+                        resolvedTargetAdminId = ownerId
+                        resolvedTargetAdminName = paySnap.getString("ownerAdminName").orEmpty().trim()
+                    }
+                }
+
+                val settleAdminRef = if (nextStatus == "approved" && resolvedTargetAdminId.isNotBlank()) {
+                    db.collection("admins").document(resolvedTargetAdminId)
+                } else null
+                val settleAdminSnap = settleAdminRef?.let { tx.get(it) }
+                val isSecondAdminDoc = settleAdminSnap != null &&
+                    settleAdminSnap.exists() &&
+                    settleAdminSnap.getString("role") != "owner"
+
+                // Pre-read referral docs BEFORE any writes inside transaction
+                val shouldCheckReferral = nextStatus == "approved" &&
+                    req.requestType == "topup" &&
+                    userReferredByUid.isNotBlank() &&
+                    userReferredByUid == preReferredByUid &&
+                    !userReferralRewardGranted
+                val refCfgSnap = if (shouldCheckReferral) tx.get(db.collection("app_settings").document("referral_config")) else null
+                val referrerRef = if (shouldCheckReferral) db.collection("users").document(userReferredByUid) else null
+                val referrerSnap = referrerRef?.let { tx.get(it) }
+                val referralRecRef = if (shouldCheckReferral) db.collection("referrals").document(req.userId) else null
+                val referralRecSnap = referralRecRef?.let { tx.get(it) }
+                val refereeLbRef = if (shouldCheckReferral) db.collection("leaderboard").document(req.userId) else null
+                val refereeLbSnap = refereeLbRef?.let { tx.get(it) }
+                val referrerLbRef = if (shouldCheckReferral) db.collection("leaderboard").document(userReferredByUid) else null
+                val referrerLbSnap = referrerLbRef?.let { tx.get(it) }
 
                 val noteText = when {
                     needsDualApproval -> adminNote.trim().ifBlank { "ပမာဏကြီးသဖြင့် Main Admin အတည်ပြုချက် တင်ပြထားသည်" }
@@ -1550,21 +1875,21 @@ class HtetThuYaRepository(
                     else -> adminNote.trim().ifBlank { "ပယ်ဖျက်ပြီး" }
                 }.take(200)
 
-                if (!isOwner && nextStatus == "approved") {
-                    val curAdminFloat = adminSnap?.getLong("walletBalanceKs") ?: 0L
-                    val curTopupsGiven = adminSnap?.getLong("totalTopupsGivenKs") ?: 0L
-                    val curWithdrawalsTaken = adminSnap?.getLong("totalWithdrawalsTakenKs") ?: 0L
+                if (settleAdminRef != null && isSecondAdminDoc) {
+                    val curAdminFloat = settleAdminSnap.getLong("walletBalanceKs") ?: 0L
+                    val curTopupsGiven = settleAdminSnap.getLong("totalTopupsGivenKs") ?: 0L
+                    val curWithdrawalsTaken = settleAdminSnap.getLong("totalWithdrawalsTakenKs") ?: 0L
                     if (req.requestType == "topup") {
-                        val creditKs = authoritativeNetKs
+                        val creditKs = authoritativeNetKs.coerceAtLeast(0L)
                         if (curAdminFloat < creditKs) {
                             throw IllegalStateException(
                                 "Second Admin လက်ကျန်ငွေ ($curAdminFloat Ks) မလုံလောက်ပါ — ငွေဖြည့်ပေးရန် Main Admin ထံ တောင်းဆိုပါ"
                             )
                         }
                         tx.update(
-                            adminRef,
+                            settleAdminRef,
                             mapOf(
-                                "walletBalanceKs" to (curAdminFloat - creditKs).coerceAtLeast(0L),
+                                "walletBalanceKs" to (curAdminFloat - creditKs),
                                 "totalTopupsGivenKs" to (curTopupsGiven + creditKs),
                                 "totalWithdrawalsTakenKs" to curWithdrawalsTaken,
                                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1572,28 +1897,37 @@ class HtetThuYaRepository(
                         )
                     } else if (req.requestType == "withdraw") {
                         val addFloatKs = req.amountKs.coerceAtLeast(0L)
+                        val nextFloat = curAdminFloat + addFloatKs
+                        require(nextFloat <= 1_000_000_000L) { "Second Admin Float ပမာဏ ကျော်လွန်နေပါသည်" }
                         tx.update(
-                            adminRef,
+                            settleAdminRef,
                             mapOf(
-                                "walletBalanceKs" to (curAdminFloat + addFloatKs).coerceAtMost(1_000_000_000L),
+                                "walletBalanceKs" to nextFloat,
                                 "totalTopupsGivenKs" to curTopupsGiven,
                                 "totalWithdrawalsTakenKs" to (curWithdrawalsTaken + addFloatKs),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
                     }
+                    if (resolvedTargetAdminName.isBlank()) {
+                        resolvedTargetAdminName = settleAdminSnap.getString("displayName").orEmpty().take(60)
+                    }
                 }
 
-                tx.update(
-                    reqRef,
-                    mapOf(
-                        "status" to nextStatus,
-                        "netAmountKs" to authoritativeNetKs.coerceIn(0L, 100_000_000L),
-                        "adminNote" to noteText,
-                        "processedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val reqUpdateMap = mutableMapOf<String, Any>(
+                    "status" to nextStatus,
+                    "netAmountKs" to authoritativeNetKs.coerceIn(0L, 100_000_000L),
+                    "adminNote" to noteText,
+                    "processedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (isSecondAdminDoc && resolvedTargetAdminId.isNotBlank()) {
+                    reqUpdateMap["targetAdminId"] = resolvedTargetAdminId
+                    if (resolvedTargetAdminName.isNotBlank()) {
+                        reqUpdateMap["targetAdminName"] = resolvedTargetAdminName
+                    }
+                }
+                tx.update(reqRef, reqUpdateMap)
 
                 if (nextStatus == "approved" && req.requestType == "topup") {
                     val creditKs = authoritativeNetKs
@@ -1602,13 +1936,76 @@ class HtetThuYaRepository(
                         val sign = if (walletConfig.depositMode == "bonus") "+" else "-"
                         " ($sign${walletConfig.depositPercent}%)"
                     } else ""
-                    tx.update(
-                        userRef,
-                        mapOf(
-                            "balanceKs" to newBalance,
-                            "updatedAt" to FieldValue.serverTimestamp()
+
+                    val refCfg = refCfgSnap?.takeIf { it.exists() }?.toObject(ReferralConfig::class.java) ?: ReferralConfig()
+                    val grantReferralNow = shouldCheckReferral &&
+                        req.amountKs >= refCfg.minDepositKs &&
+                        referrerSnap != null && referrerSnap.exists() &&
+                        referralRecSnap != null && referralRecSnap.exists() &&
+                        referralRecSnap.getString("status") == "pending"
+
+                    if (grantReferralNow) {
+                        val refereeBonusPts = refCfg.welcomeBonusPoints.coerceIn(0L, 10_000L)
+                        val referrerBonusPts = refCfg.pointsForCompletedCount(preReferrerCompletedCount + 1).coerceIn(0L, 10_000L)
+                        val nextRefereePts = (curRefereePts + refereeBonusPts).coerceIn(0L, 100_000_000L)
+                        val curReferrerPts = referrerSnap!!.getLong("rewardPoints") ?: 0L
+                        val curReferrerBal = referrerSnap.getLong("balanceKs") ?: 0L
+                        val nextReferrerPts = (curReferrerPts + referrerBonusPts).coerceIn(0L, 100_000_000L)
+
+                        tx.update(
+                            userRef,
+                            mapOf(
+                                "balanceKs" to newBalance,
+                                "rewardPoints" to nextRefereePts,
+                                "referralRewardGranted" to true,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                        tx.update(
+                            referrerRef!!,
+                            mapOf(
+                                "rewardPoints" to nextReferrerPts,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        tx.update(
+                            referralRecRef!!,
+                            mapOf(
+                                "status" to "completed",
+                                "rewardPointsReferrer" to referrerBonusPts,
+                                "rewardPointsReferee" to refereeBonusPts,
+                                "completedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        if (refereeLbSnap != null && refereeLbSnap.exists()) {
+                            tx.update(refereeLbRef!!, mapOf("rewardPoints" to nextRefereePts, "updatedAt" to FieldValue.serverTimestamp()))
+                        }
+                        if (referrerLbSnap != null && referrerLbSnap.exists()) {
+                            tx.update(referrerLbRef!!, mapOf("rewardPoints" to nextReferrerPts, "updatedAt" to FieldValue.serverTimestamp()))
+                        }
+                        val refTxRef = db.collection("transactions").document("tx_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+                        tx.set(
+                            refTxRef,
+                            mapOf(
+                                "userId" to userReferredByUid,
+                                "txType" to "point_gift",
+                                "direction" to "credit",
+                                "amountKs" to 0L,
+                                "title" to "သူငယ်ချင်းမိတ်ဆက် ဆုပွိုင့် (+$referrerBonusPts Pts)".take(120),
+                                "balanceAfterKs" to curReferrerBal,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        tx.update(
+                            userRef,
+                            mapOf(
+                                "balanceKs" to newBalance,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
                     tx.set(
                         txRef,
                         mapOf(
@@ -2611,11 +3008,16 @@ class HtetThuYaRepository(
         googleSheetEditUrl: String = "",
         googleSheetWebhookUrl: String = "",
         autoTwoWaySheetSync: Boolean = true,
-        activeMatchDateFilter: String = ""
+        activeMatchDateFilter: String = "",
+        activeMatchDates: List<String> = emptyList()
     ): Result<Unit> {
         val path = "app_settings/board_config"
         return try {
             val adminUid = requireUserId()
+            val cleanDates = activeMatchDates.map { it.trim() }
+                .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+                .distinct()
+                .take(14)
             db.collection("app_settings").document("board_config").set(
                 mapOf(
                     "autoSyncDailyMatches" to autoSyncDailyMatches,
@@ -2629,6 +3031,7 @@ class HtetThuYaRepository(
                     "googleSheetWebhookUrl" to googleSheetWebhookUrl.trim().take(500),
                     "autoTwoWaySheetSync" to autoTwoWaySheetSync,
                     "activeMatchDateFilter" to activeMatchDateFilter.trim().take(20),
+                    "activeMatchDates" to cleanDates,
                     "updatedBy" to adminUid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2646,18 +3049,43 @@ class HtetThuYaRepository(
         winCommissionPercent: Double,
         winCommissionBasis: String,
         autoSettleOrders: Boolean,
-        autoAcceptOrders: Boolean = false
+        autoAcceptOrders: Boolean = false,
+        minParlayLegs: Int = 2,
+        maxParlayLegs: Int = 15,
+        minParlayStakeKs: Long = 500L,
+        maxParlayStakeKs: Long = 5_000_000L,
+        maxParlayPayoutKs: Long = 100_000_000L,
+        parlayCommissionByLegs: Map<String, Double> = emptyMap(),
+        cashOutEnabled: Boolean = true,
+        cashOutMarginPct: Double = 10.0
     ): Result<Unit> {
         val path = "app_settings/betting_config"
         return try {
             val adminUid = requireUserId()
             require(winCommissionBasis in listOf("payout", "profit"))
+            val safeMinLegs = minParlayLegs.coerceIn(2, 15)
+            val safeMaxLegs = maxParlayLegs.coerceIn(safeMinLegs, 20)
+            val safeMinStake = minParlayStakeKs.coerceIn(100L, 1_000_000L)
+            val safeMaxStake = maxParlayStakeKs.coerceIn(safeMinStake, 50_000_000L)
+            val safeMaxPayout = maxParlayPayoutKs.coerceIn(1_000L, 1_000_000_000L)
+            val cleanLegComm = parlayCommissionByLegs.entries
+                .filter { it.key.trim().isNotBlank() }
+                .take(20)
+                .associate { (k, v) -> k.trim().take(8) to v.coerceIn(0.0, 50.0) }
             db.collection("app_settings").document("betting_config").set(
                 mapOf(
                     "winCommissionPercent" to winCommissionPercent.coerceIn(0.0, 50.0),
                     "winCommissionBasis" to winCommissionBasis,
                     "autoSettleOrders" to autoSettleOrders,
                     "autoAcceptOrders" to autoAcceptOrders,
+                    "minParlayLegs" to safeMinLegs,
+                    "maxParlayLegs" to safeMaxLegs,
+                    "minParlayStakeKs" to safeMinStake,
+                    "maxParlayStakeKs" to safeMaxStake,
+                    "maxParlayPayoutKs" to safeMaxPayout,
+                    "parlayCommissionByLegs" to cleanLegComm,
+                    "cashOutEnabled" to cashOutEnabled,
+                    "cashOutMarginPct" to cashOutMarginPct.coerceIn(0.0, 50.0),
                     "updatedBy" to adminUid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2967,7 +3395,9 @@ class HtetThuYaRepository(
         status: String,
         adminNote: String,
         isHidden: Boolean,
-        receiptImageBase64: String? = null
+        receiptImageBase64: String? = null,
+        targetAdminId: String? = null,
+        targetAdminName: String? = null
     ): Result<Unit> {
         val path = "wallet_requests/$reqId"
         return try {
@@ -2978,21 +3408,276 @@ class HtetThuYaRepository(
             val safeNet = netAmountKs.coerceIn(0L, 100_000_000L)
             val safeChannel = channel.trim().ifBlank { "Wallet" }.take(40)
             val safeRef = referenceNote.trim().ifBlank { "-" }.take(120)
-            val fields = mutableMapOf<String, Any>(
-                "amountKs" to safeAmount,
-                "netAmountKs" to safeNet,
-                "channel" to safeChannel,
-                "referenceNote" to safeRef,
-                "status" to status,
-                "adminNote" to adminNote.trim().take(200),
-                "processedBy" to adminUid,
-                "isHidden" to isHidden,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (receiptImageBase64 != null) {
-                fields["receiptImageBase64"] = receiptImageBase64.trim().take(180_000)
+            val reqRef = db.collection("wallet_requests").document(reqId)
+            val txRef = db.collection("transactions").document("tx_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+
+            // Pre-check referral eligibility if status changes to approved on a topup
+            var preReferredByUid = ""
+            var preReferrerCompletedCount = 0
+            if (status == "approved") {
+                val preReqSnap = runCatching { reqRef.get().await() }.getOrNull()
+                val preReqUser = preReqSnap?.getString("userId").orEmpty()
+                val preReqType = preReqSnap?.getString("requestType").orEmpty()
+                if (preReqType == "topup" && preReqUser.isNotBlank()) {
+                    val preUserSnap = runCatching { db.collection("users").document(preReqUser).get().await() }.getOrNull()
+                    val refUid = preUserSnap?.getString("referredByUid").orEmpty().trim()
+                    val granted = preUserSnap?.getBoolean("referralRewardGranted") ?: false
+                    if (refUid.isNotBlank() && refUid != preReqUser && !granted) {
+                        preReferredByUid = refUid
+                        preReferrerCompletedCount = runCatching {
+                            db.collection("referrals")
+                                .whereEqualTo("referrerUid", refUid)
+                                .whereEqualTo("status", "completed")
+                                .get()
+                                .await()
+                                .size()
+                        }.getOrDefault(0)
+                    }
+                }
             }
-            db.collection("wallet_requests").document(reqId).update(fields).await()
+
+            db.runTransaction { tx ->
+                val reqSnap = tx.get(reqRef)
+                val userId = reqSnap.getString("userId").orEmpty()
+                val reqType = reqSnap.getString("requestType").orEmpty()
+                val prevStatus = reqSnap.getString("status").orEmpty()
+                val prevAmount = reqSnap.getLong("amountKs") ?: safeAmount
+                val prevNet = reqSnap.getLong("netAmountKs") ?: prevAmount
+                val existingTargetId = reqSnap.getString("targetAdminId").orEmpty().trim()
+                val existingPayAccId = reqSnap.getString("paymentAccountId").orEmpty().trim()
+                val existingProcessedBy = reqSnap.getString("processedBy").orEmpty().trim()
+
+                val userRef = if (userId.isNotBlank()) db.collection("users").document(userId) else null
+                val userSnap = userRef?.let { tx.get(it) }
+
+                var resolvedTargetId = (targetAdminId?.trim() ?: existingTargetId).take(128)
+                var resolvedTargetName = (targetAdminName?.trim() ?: reqSnap.getString("targetAdminName").orEmpty().trim()).take(60)
+                if (resolvedTargetId.isBlank() && targetAdminId == null && existingPayAccId.isNotBlank()) {
+                    val paySnap = tx.get(db.collection("payment_accounts").document(existingPayAccId))
+                    val ownerId = paySnap.getString("ownerAdminId").orEmpty().trim()
+                    if (ownerId.isNotBlank()) {
+                        resolvedTargetId = ownerId
+                        resolvedTargetName = paySnap.getString("ownerAdminName").orEmpty().trim()
+                    }
+                }
+                if (resolvedTargetId.isBlank() && targetAdminId == null && existingProcessedBy.isNotBlank() && existingProcessedBy != adminUid) {
+                    resolvedTargetId = existingProcessedBy
+                }
+
+                val secAdminRef = if (resolvedTargetId.isNotBlank()) db.collection("admins").document(resolvedTargetId) else null
+                val secAdminSnap = secAdminRef?.let { tx.get(it) }
+                val isSecondAdminTarget = secAdminSnap != null &&
+                    secAdminSnap.exists() &&
+                    secAdminSnap.getString("role") != "owner"
+
+                val userReferredByUid = userSnap?.getString("referredByUid").orEmpty().trim()
+                val userReferralRewardGranted = userSnap?.getBoolean("referralRewardGranted") ?: false
+                val shouldCheckReferral = reqType == "topup" &&
+                    status == "approved" &&
+                    prevStatus != "approved" &&
+                    userRef != null && userSnap != null &&
+                    userReferredByUid.isNotBlank() &&
+                    userReferredByUid == preReferredByUid &&
+                    !userReferralRewardGranted
+                val refCfgSnap = if (shouldCheckReferral) tx.get(db.collection("app_settings").document("referral_config")) else null
+                val referrerRef = if (shouldCheckReferral) db.collection("users").document(userReferredByUid) else null
+                val referrerSnap = referrerRef?.let { tx.get(it) }
+                val referralRecRef = if (shouldCheckReferral) db.collection("referrals").document(userId) else null
+                val referralRecSnap = referralRecRef?.let { tx.get(it) }
+                val refereeLbRef = if (shouldCheckReferral) db.collection("leaderboard").document(userId) else null
+                val refereeLbSnap = refereeLbRef?.let { tx.get(it) }
+                val referrerLbRef = if (shouldCheckReferral) db.collection("leaderboard").document(userReferredByUid) else null
+                val referrerLbSnap = referrerLbRef?.let { tx.get(it) }
+
+                val statusChanged = prevStatus != status
+                val newlyAssignedOnApproved = !statusChanged &&
+                    status == "approved" &&
+                    existingTargetId.isBlank() &&
+                    resolvedTargetId.isNotBlank() &&
+                    isSecondAdminTarget
+
+                var userDelta = 0L
+                var ledgerTxType = ""
+                var ledgerDirection = ""
+                var ledgerAmount = 0L
+                var ledgerTitle = ""
+
+                var adminFloatDelta = 0L
+                var adminTopupDelta = 0L
+                var adminWithdrawDelta = 0L
+
+                if (statusChanged) {
+                    if (reqType == "topup") {
+                        if (prevStatus != "approved" && status == "approved") {
+                            userDelta = safeNet
+                            ledgerTxType = "topup"
+                            ledgerDirection = "credit"
+                            ledgerAmount = safeNet
+                            ledgerTitle = "ငွေသွင်းအတည်ပြုပြီး ($safeChannel)"
+                            if (isSecondAdminTarget) {
+                                adminFloatDelta = -safeNet
+                                adminTopupDelta = safeNet
+                            }
+                        } else if (prevStatus == "approved" && status != "approved") {
+                            userDelta = -prevNet
+                            ledgerTxType = "order_refund"
+                            ledgerDirection = "debit"
+                            ledgerAmount = prevNet
+                            ledgerTitle = "ငွေသွင်းပြန်လည်ပြင်ဆင် ($safeChannel)"
+                            if (isSecondAdminTarget) {
+                                adminFloatDelta = prevNet
+                                adminTopupDelta = -prevNet
+                            }
+                        }
+                    } else if (reqType == "withdraw") {
+                        val wasUserDeducted = prevStatus in listOf("pending", "awaiting_main_approval", "approved")
+                        val willBeUserDeducted = status in listOf("pending", "awaiting_main_approval", "approved")
+                        if (wasUserDeducted && !willBeUserDeducted) {
+                            userDelta = prevAmount
+                            ledgerTxType = "order_refund"
+                            ledgerDirection = "credit"
+                            ledgerAmount = prevAmount
+                            ledgerTitle = "ငွေထုတ်ပယ်ဖျက် - လက်ကျန်ငွေပြန်အမ်းပြီး"
+                        } else if (!wasUserDeducted && willBeUserDeducted) {
+                            userDelta = -safeAmount
+                            ledgerTxType = "withdraw"
+                            ledgerDirection = "debit"
+                            ledgerAmount = safeAmount
+                            ledgerTitle = "ငွေထုတ်ပြန်လည်အတည်ပြု ($safeChannel)"
+                        }
+                        val wasApproved = prevStatus == "approved"
+                        val willBeApproved = status == "approved"
+                        if (!wasApproved && willBeApproved && isSecondAdminTarget) {
+                            adminFloatDelta = safeAmount
+                            adminWithdrawDelta = safeAmount
+                        } else if (wasApproved && !willBeApproved && isSecondAdminTarget) {
+                            adminFloatDelta = -prevAmount
+                            adminWithdrawDelta = -prevAmount
+                        }
+                    }
+                } else if (newlyAssignedOnApproved) {
+                    if (reqType == "topup") {
+                        adminFloatDelta = -safeNet
+                        adminTopupDelta = safeNet
+                    } else if (reqType == "withdraw") {
+                        adminFloatDelta = safeAmount
+                        adminWithdrawDelta = safeAmount
+                    }
+                }
+
+                if (secAdminRef != null && isSecondAdminTarget &&
+                    (adminFloatDelta != 0L || adminTopupDelta != 0L || adminWithdrawDelta != 0L)
+                ) {
+                    val curFloat = secAdminSnap.getLong("walletBalanceKs") ?: 0L
+                    val curTopups = secAdminSnap.getLong("totalTopupsGivenKs") ?: 0L
+                    val curWithdraws = secAdminSnap.getLong("totalWithdrawalsTakenKs") ?: 0L
+                    val nextFloat = curFloat + adminFloatDelta
+                    if (nextFloat < 0L) {
+                        throw IllegalStateException("Second Admin လက်ကျန်ငွေ ($curFloat Ks) မလုံလောက်ပါ")
+                    }
+                    require(nextFloat <= 1_000_000_000L) { "Second Admin Float ပမာဏ ကျော်လွန်နေပါသည်" }
+                    tx.update(
+                        secAdminRef,
+                        mapOf(
+                            "walletBalanceKs" to nextFloat,
+                            "totalTopupsGivenKs" to (curTopups + adminTopupDelta).coerceAtLeast(0L),
+                            "totalWithdrawalsTakenKs" to (curWithdraws + adminWithdrawDelta).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    if (resolvedTargetName.isBlank()) {
+                        resolvedTargetName = secAdminSnap.getString("displayName").orEmpty().take(60)
+                    }
+                }
+
+                if (userRef != null && userSnap != null && userDelta != 0L) {
+                    val curBal = userSnap.getLong("balanceKs") ?: 0L
+                    val nextBal = (curBal + userDelta).coerceAtLeast(0L)
+                    val refCfg = refCfgSnap?.takeIf { it.exists() }?.toObject(ReferralConfig::class.java) ?: ReferralConfig()
+                    val grantReferralNow = shouldCheckReferral &&
+                        safeAmount >= refCfg.minDepositKs &&
+                        referrerSnap != null && referrerSnap.exists() &&
+                        referralRecSnap != null && referralRecSnap.exists() &&
+                        referralRecSnap.getString("status") == "pending"
+
+                    if (grantReferralNow) {
+                        val curRefereePts = userSnap.getLong("rewardPoints") ?: 0L
+                        val refereeBonusPts = refCfg.welcomeBonusPoints.coerceIn(0L, 10_000L)
+                        val referrerBonusPts = refCfg.pointsForCompletedCount(preReferrerCompletedCount + 1).coerceIn(0L, 10_000L)
+                        val nextRefereePts = (curRefereePts + refereeBonusPts).coerceIn(0L, 100_000_000L)
+                        val curReferrerPts = referrerSnap!!.getLong("rewardPoints") ?: 0L
+                        val nextReferrerPts = (curReferrerPts + referrerBonusPts).coerceIn(0L, 100_000_000L)
+                        tx.update(
+                            userRef,
+                            mapOf(
+                                "balanceKs" to nextBal,
+                                "rewardPoints" to nextRefereePts,
+                                "referralRewardGranted" to true,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        tx.update(referrerRef!!, mapOf("rewardPoints" to nextReferrerPts, "updatedAt" to FieldValue.serverTimestamp()))
+                        tx.update(
+                            referralRecRef!!,
+                            mapOf(
+                                "status" to "completed",
+                                "rewardPointsReferrer" to referrerBonusPts,
+                                "rewardPointsReferee" to refereeBonusPts,
+                                "completedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        if (refereeLbSnap != null && refereeLbSnap.exists()) {
+                            tx.update(refereeLbRef!!, mapOf("rewardPoints" to nextRefereePts, "updatedAt" to FieldValue.serverTimestamp()))
+                        }
+                        if (referrerLbSnap != null && referrerLbSnap.exists()) {
+                            tx.update(referrerLbRef!!, mapOf("rewardPoints" to nextReferrerPts, "updatedAt" to FieldValue.serverTimestamp()))
+                        }
+                    } else {
+                        tx.update(
+                            userRef,
+                            mapOf(
+                                "balanceKs" to nextBal,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (ledgerAmount > 0L && ledgerTxType.isNotBlank()) {
+                        tx.set(
+                            txRef,
+                            mapOf(
+                                "userId" to userId,
+                                "txType" to ledgerTxType,
+                                "direction" to ledgerDirection,
+                                "amountKs" to ledgerAmount,
+                                "title" to ledgerTitle,
+                                "balanceAfterKs" to nextBal,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val fields = mutableMapOf<String, Any>(
+                    "amountKs" to safeAmount,
+                    "netAmountKs" to safeNet,
+                    "channel" to safeChannel,
+                    "referenceNote" to safeRef,
+                    "status" to status,
+                    "adminNote" to adminNote.trim().take(200),
+                    "processedBy" to adminUid,
+                    "isHidden" to isHidden,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (receiptImageBase64 != null) {
+                    fields["receiptImageBase64"] = receiptImageBase64.trim().take(180_000)
+                }
+                if (targetAdminId != null || resolvedTargetId.isNotBlank()) {
+                    fields["targetAdminId"] = resolvedTargetId
+                    fields["targetAdminName"] = resolvedTargetName
+                }
+                tx.update(reqRef, fields)
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3342,6 +4027,9 @@ class HtetThuYaRepository(
         return try {
             val adminUid = requireUserId()
             val allowedLeagues = currentConfig?.allowedLeagues.orEmpty()
+            if (FootballFeedService.hasNoLeaguesSentinel(allowedLeagues)) {
+                return Result.success(0)
+            }
             val cleanTargetDate = targetDateIso?.trim()?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
             val feedResult = if (cleanTargetDate != null) {
                 feedService.fetchFixturesForDate(cleanTargetDate, allowedLeagues = allowedLeagues)
@@ -3438,6 +4126,9 @@ class HtetThuYaRepository(
                         "googleSheetWebhookUrl" to currentConfig.googleSheetWebhookUrl.trim().take(500),
                         "autoTwoWaySheetSync" to currentConfig.autoTwoWaySheetSync,
                         "activeMatchDateFilter" to nextActiveFilter,
+                        "activeMatchDates" to currentConfig.activeMatchDates.ifEmpty {
+                            if (nextActiveFilter.isNotBlank()) listOf(nextActiveFilter) else emptyList()
+                        }.take(14),
                         "updatedBy" to adminUid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -3468,6 +4159,9 @@ class HtetThuYaRepository(
             val adminUid = requireUserId()
             require(boardSource in listOf("one_express", "five_five_five")) { "Unsupported board source" }
             val allowedLeagues = currentConfig?.allowedLeagues.orEmpty()
+            if (FootballFeedService.hasNoLeaguesSentinel(allowedLeagues)) {
+                return Result.success(BoardSyncOutcome(0))
+            }
             val cleanTargetDate = targetDateIso?.trim()?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
             val fixtures = if (boardSource == "one_express") {
                 feedService.fetchOneXBetFixtures(
@@ -3636,6 +4330,9 @@ class HtetThuYaRepository(
                         "googleSheetWebhookUrl" to currentConfig.googleSheetWebhookUrl.trim().take(500),
                         "autoTwoWaySheetSync" to currentConfig.autoTwoWaySheetSync,
                         "activeMatchDateFilter" to nextActiveFilter,
+                        "activeMatchDates" to currentConfig.activeMatchDates.ifEmpty {
+                            if (nextActiveFilter.isNotBlank()) listOf(nextActiveFilter) else emptyList()
+                        }.take(14),
                         "updatedBy" to adminUid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -4277,6 +4974,19 @@ class HtetThuYaRepository(
                     "presentWeeklyCard" to config.presentWeeklyCard.trim().take(1500),
                     "presentThaiCard" to config.presentThaiCard.trim().take(1500),
                     "presentAtakeCard" to config.presentAtakeCard.trim().take(1500),
+                    "morningCutoffMinutes" to config.morningCutoffMinutes.coerceIn(0, 180),
+                    "eveningCutoffMinutes" to config.eveningCutoffMinutes.coerceIn(0, 180),
+                    "hotNumbers2D" to config.hotNumbers2D.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(100),
+                    "hotNumbers3D" to config.hotNumbers3D.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(200),
+                    "breakLimit2DKs" to config.breakLimit2DKs.coerceIn(0L, 100_000_000L),
+                    "breakLimit3DKs" to config.breakLimit3DKs.coerceIn(0L, 100_000_000L),
+                    "secondAdminCommissionPct" to config.secondAdminCommissionPct.coerceIn(0.0, 50.0),
+                    "autoAcceptLotteryOrders" to config.autoAcceptLotteryOrders,
+                    "presentPakokkuImageBase64" to config.presentPakokkuImageBase64.trim().take(120_000),
+                    "presentDailyImageBase64" to config.presentDailyImageBase64.trim().take(120_000),
+                    "presentWeeklyImageBase64" to config.presentWeeklyImageBase64.trim().take(120_000),
+                    "presentThaiImageBase64" to config.presentThaiImageBase64.trim().take(120_000),
+                    "presentAtakeImageBase64" to config.presentAtakeImageBase64.trim().take(120_000),
                     "lastNotificationTitle" to config.lastNotificationTitle.trim().take(120),
                     "lastNotificationBody" to config.lastNotificationBody.trim().take(400),
                     "lastNotificationNonce" to config.lastNotificationNonce.coerceAtLeast(0L),
@@ -4443,6 +5153,46 @@ class HtetThuYaRepository(
                     "senderName" to safeName,
                     "senderRole" to senderRole,
                     "text" to cleanText,
+                    "messageType" to "text",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendDirectAudioMessage(
+        threadUserId: String,
+        senderName: String,
+        senderRole: String,
+        audioBase64: String,
+        durationSec: Int
+    ): Result<Unit> {
+        val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "direct_messages/$msgId"
+        return try {
+            val uid = requireUserId()
+            val cleanAudio = audioBase64.trim()
+            require(cleanAudio.isNotEmpty() && cleanAudio.length <= 180_000) { "အသံဖိုင် အရွယ်အစား မမှန်ကန်ပါ" }
+            require(senderRole in listOf("customer", "admin"))
+            require(threadUserId.isNotBlank() && ID_REGEX.matches(threadUserId))
+            val safeSec = durationSec.coerceIn(1, 60)
+            val safeName = senderName.trim().ifBlank { "Member" }.take(60)
+            db.collection("direct_messages").document(msgId).set(
+                mapOf(
+                    "threadUserId" to threadUserId,
+                    "senderId" to uid,
+                    "senderName" to safeName,
+                    "senderRole" to senderRole,
+                    "text" to "🎤 အသံဖိုင် (${safeSec}s)",
+                    "messageType" to "audio",
+                    "audioBase64" to cleanAudio,
+                    "audioDurationSec" to safeSec,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -4489,6 +5239,7 @@ class HtetThuYaRepository(
                     "senderName" to safeName,
                     "senderRole" to senderRole,
                     "text" to cleanText,
+                    "messageType" to "text",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -4497,6 +5248,190 @@ class HtetThuYaRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendGroupAudioMessage(
+        senderName: String,
+        senderRole: String,
+        audioBase64: String,
+        durationSec: Int
+    ): Result<Unit> {
+        val msgId = "gm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "group_messages/$msgId"
+        return try {
+            val uid = requireUserId()
+            val cleanAudio = audioBase64.trim()
+            require(cleanAudio.isNotEmpty() && cleanAudio.length <= 180_000) { "အသံဖိုင် အရွယ်အစား မမှန်ကန်ပါ" }
+            require(senderRole in listOf("customer", "admin"))
+            val safeSec = durationSec.coerceIn(1, 60)
+            val safeName = senderName.trim().ifBlank { "Member" }.take(60)
+            db.collection("group_messages").document(msgId).set(
+                mapOf(
+                    "senderId" to uid,
+                    "senderName" to safeName,
+                    "senderRole" to senderRole,
+                    "text" to "🎤 အသံဖိုင် (${safeSec}s)",
+                    "messageType" to "audio",
+                    "audioBase64" to cleanAudio,
+                    "audioDurationSec" to safeSec,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveReferralConfig(config: ReferralConfig): Result<Unit> {
+        val path = "app_settings/referral_config"
+        return try {
+            val adminUid = requireUserId()
+            val tiers = config.tierPoints.map { it.coerceIn(0L, 10_000L) }.ifEmpty { listOf(100L, 150L, 250L) }.take(5)
+            db.collection("app_settings").document("referral_config").set(
+                mapOf(
+                    "welcomeBonusPoints" to config.welcomeBonusPoints.coerceIn(0L, 10_000L),
+                    "tierPoints" to tiers,
+                    "minDepositKs" to config.minDepositKs.coerceIn(500L, 10_000_000L),
+                    "termsText" to config.termsText.trim().take(2000),
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun redeemReferralCode(
+        rawCode: String,
+        userName: String,
+        deviceHash: String
+    ): Result<String> {
+        val cleanCode = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9_\\-]"), "").take(24)
+        val cleanDeviceHash = deviceHash.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(128)
+        val path = "referral_codes/$cleanCode"
+        return try {
+            val uid = requireUserId()
+            require(cleanCode.length in 3..24) { "မိတ်ဆက် Code ပုံစံ မမှန်ကန်ပါ" }
+            require(cleanDeviceHash.isNotBlank()) { "စက်ပစ္စည်း ID စစ်ဆေး၍မရပါ" }
+            val codeRef = db.collection("referral_codes").document(cleanCode)
+            val deviceClaimRef = db.collection("device_claims").document(cleanDeviceHash)
+            val userRef = db.collection("users").document(uid)
+            val referralRef = db.collection("referrals").document(uid)
+
+            db.runTransaction { tx ->
+                val codeSnap = tx.get(codeRef)
+                if (!codeSnap.exists()) {
+                    throw IllegalStateException("မိတ်ဆက် Code ($cleanCode) မတွေ့ရှိပါ")
+                }
+                val ownerUid = codeSnap.getString("ownerUid").orEmpty().trim()
+                if (ownerUid.isBlank() || ownerUid == uid) {
+                    throw IllegalStateException("မိမိကိုယ်တိုင်၏ Code ကို ပြန်လည်အသုံးပြု၍မရပါ")
+                }
+                val userSnap = tx.get(userRef)
+                val alreadyReferred = userSnap.getString("referredByUid").orEmpty().trim()
+                if (alreadyReferred.isNotBlank()) {
+                    throw IllegalStateException("မိတ်ဆက် Code ချိတ်ဆက်ပြီးသား ဖြစ်ပါသည်")
+                }
+                val existingReferralSnap = tx.get(referralRef)
+                if (existingReferralSnap.exists()) {
+                    throw IllegalStateException("မိတ်ဆက်စာရင်း ထည့်သွင်းပြီးသား ဖြစ်ပါသည်")
+                }
+                val deviceClaimSnap = tx.get(deviceClaimRef)
+                if (deviceClaimSnap.exists() && deviceClaimSnap.getString("userId") != uid) {
+                    throw IllegalStateException("ဤစက်ပစ္စည်းဖြင့် မိတ်ဆက် Code အသုံးပြုပြီးသား ဖြစ်ပါသည်")
+                }
+                if (!deviceClaimSnap.exists()) {
+                    tx.set(
+                        deviceClaimRef,
+                        mapOf(
+                            "deviceHash" to cleanDeviceHash,
+                            "userId" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.set(
+                    referralRef,
+                    mapOf(
+                        "refereeUid" to uid,
+                        "refereeName" to userName.trim().ifBlank { "Member" }.take(60),
+                        "referrerUid" to ownerUid,
+                        "referrerCode" to cleanCode,
+                        "deviceHash" to cleanDeviceHash,
+                        "status" to "pending",
+                        "rewardPointsReferrer" to 0L,
+                        "rewardPointsReferee" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "referredByUid" to ownerUid,
+                        "referredByCode" to cleanCode,
+                        "deviceId" to cleanDeviceHash,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                cleanCode
+            }.await()
+            Result.success(cleanCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reconcileStaleMatches(feedService: FootballFeedService): Result<Int> {
+        val path = "matches/reconcile_stale"
+        return try {
+            requireUserId()
+            val nowMs = MyanmarTimeUtil.nowMs()
+            val existingMatches = db.collection("matches").get().await().toObjects(SportMatch::class.java)
+            val staleMatches = existingMatches.filter { m ->
+                if (m.status == "finished") return@filter false
+                val kickoffMs = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                kickoffMs in 1L..(nowMs - 120L * 60_000L)
+            }
+            if (staleMatches.isEmpty()) return Result.success(0)
+            val resolved = feedService.reconcileStaleMatches(staleMatches)
+            if (resolved.isEmpty()) return Result.success(0)
+
+            resolved.entries.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, fix) ->
+                    batch.update(
+                        db.collection("matches").document(docId),
+                        mapOf(
+                            "status" to fix.status,
+                            "homeScore" to fix.homeScore,
+                            "awayScore" to fix.awayScore,
+                            "liveClock" to fix.liveClock,
+                            "autoUpdatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(resolved.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

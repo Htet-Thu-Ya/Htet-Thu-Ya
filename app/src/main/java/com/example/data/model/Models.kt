@@ -40,8 +40,86 @@ data class UserAccount(
     val forceLogoutAtMs: Long = 0L,
     val securityPinHash: String = "",
     val lastRoundId: String = "",
+    val lastCashOutOrderId: String = "",
+    val referralCode: String = "",
+    val referredByUid: String = "",
+    val referredByCode: String = "",
+    val referralRewardGranted: Boolean = false,
+    val deviceId: String = "",
+    val activityStatus: String = "online", // "online", "playing", "offline"
+    val currentActivityLabel: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralRecord(
+    @DocumentId val id: String = "",
+    val refereeUid: String = "",
+    val refereeName: String = "",
+    val referrerUid: String = "",
+    val referrerCode: String = "",
+    val deviceHash: String = "",
+    val status: String = "pending", // "pending", "completed"
+    val rewardPointsReferrer: Long = 0L,
+    val rewardPointsReferee: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    val completedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralConfig(
+    val welcomeBonusPoints: Long = 50L,
+    val tierPoints: List<Long> = listOf(100L, 150L, 250L),
+    val minDepositKs: Long = 5_000L,
+    val termsText: String = DEFAULT_REFERRAL_TERMS,
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun pointsForCompletedCount(existingCompletedCount: Int): Long {
+        val tiers = tierPoints.ifEmpty { listOf(100L, 150L, 250L) }
+        return when {
+            existingCompletedCount >= 10 && tiers.size >= 3 -> tiers[2]
+            existingCompletedCount >= 4 && tiers.size >= 2 -> tiers[1]
+            else -> tiers.first()
+        }.coerceAtLeast(0L)
+    }
+
+    companion object {
+        const val DEFAULT_REFERRAL_TERMS =
+            "၁။ မိတ်ဆက် Code ဖြင့် စာရင်းသွင်းပြီး ပထမဆုံးအကြိမ် အနည်းဆုံးသတ်မှတ်ငွေပမာဏ ငွေသွင်းအတည်ပြုပြီးမှသာ နှစ်ဦးနှစ်ဖက် ဆုကြေးပွိုင့်များ ရရှိပါမည်။\n" +
+            "၂။ စက်တစ်လုံး (Device) လျှင် အကောင့်တစ်ခုသာ မိတ်ဆက်ဆုကြေး ခံစားခွင့်ရှိပါသည်။\n" +
+            "၃။ မိမိ၏ ကိုယ်ပိုင် Code ကို မိမိကိုယ်တိုင် ပြန်လည်အသုံးပြုခွင့်မရှိပါ။"
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DeviceClaim(
+    @DocumentId val id: String = "",
+    val deviceHash: String = "",
+    val userId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class H2HPastMatch(
+    val dateLabel: String,
+    val league: String,
+    val homeName: String,
+    val awayName: String,
+    val homeScore: Int,
+    val awayScore: Int
+)
+
+data class H2HMatchSummary(
+    val homeTeam: String,
+    val awayTeam: String,
+    val headToHead: List<H2HPastMatch> = emptyList(),
+    val homeRecentForm: List<String> = emptyList(),
+    val awayRecentForm: List<String> = emptyList(),
+    val summaryNote: String = ""
 )
 
 @Keep
@@ -268,6 +346,7 @@ data class BetOrder(
     val status: String = "pending",
     val adminNote: String = "",
     val settledBy: String = "",
+    val cashedOut: Boolean = false,
     @get:PropertyName("isHidden") @PropertyName("isHidden")
     val isHidden: Boolean = false,
     val matchKickoffMs: Long = 0L,
@@ -304,6 +383,9 @@ data class WalletRequest(
     val status: String = "pending", // "pending", "awaiting_main_approval", "approved", "rejected"
     val adminNote: String = "",
     val processedBy: String = "",
+    val targetAdminId: String = "",
+    val targetAdminName: String = "",
+    val paymentAccountId: String = "",
     val ratePercent: Double = 0.0,
     val rateMode: String = "none",
     val netAmountKs: Long = 0L,
@@ -421,6 +503,7 @@ data class BoardConfig(
     val googleSheetWebhookUrl: String = "",
     val autoTwoWaySheetSync: Boolean = true,
     val activeMatchDateFilter: String = "",
+    val activeMatchDates: List<String> = emptyList(),
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -432,9 +515,25 @@ data class BettingConfig(
     val winCommissionBasis: String = "payout",
     val autoSettleOrders: Boolean = false,
     val autoAcceptOrders: Boolean = false,
+    val minParlayLegs: Int = 2,
+    val maxParlayLegs: Int = 12,
+    val minParlayStakeKs: Long = 500L,
+    val maxParlayStakeKs: Long = 5_000_000L,
+    val maxParlayPayoutKs: Long = 50_000_000L,
+    val parlayCommissionByLegs: Map<String, Double> = emptyMap(),
+    val cashOutEnabled: Boolean = true,
+    val cashOutMarginPct: Double = 10.0,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolveCommissionPercent(orderType: String, legCount: Int): Double {
+        if (orderType in listOf("parlay", "one_express", "five_five_five") && legCount >= 2) {
+            val legPct = parlayCommissionByLegs[legCount.toString()]
+            if (legPct != null) return legPct.coerceIn(0.0, 50.0)
+        }
+        return winCommissionPercent.coerceIn(0.0, 50.0)
+    }
+
     fun computeCommissionAndNet(
         stakeKs: Long,
         grossPayoutKs: Long,
@@ -639,6 +738,19 @@ data class Lottery2D3DControlConfig(
     val presentWeeklyCard: String = "တစ်ပတ်စာကဒ် • တစ်ပတ်လုံးအတွက် အားထားရသော အထူးပတ်သီးနှင့် ဘရိတ်ဂဏန်းစဉ်များ။",
     val presentThaiCard: String = "Thai Cards (နေ့တိုက်ထိုင်းကဒ်) • ထိုင်းစတော့အိတ်ချိန်း (SET) နှင့် ချိတ်ဆက်တွက်ချက်ထားသော နေ့တိုက်ဂဏန်းများ။",
     val presentAtakeCard: String = "Atake Cards (အတိတ်စာရွက်) • ယနေ့ 2D နှင့် လစဉ် 3D အတွက် ရွေးချယ်ထားသော အတိတ်နိမိတ်ကဒ်များ။",
+    val morningCutoffMinutes: Int = 15,
+    val eveningCutoffMinutes: Int = 15,
+    val hotNumbers2D: List<String> = emptyList(),
+    val hotNumbers3D: List<String> = emptyList(),
+    val breakLimit2DKs: Long = 0L,
+    val breakLimit3DKs: Long = 0L,
+    val secondAdminCommissionPct: Double = 0.0,
+    val autoAcceptLotteryOrders: Boolean = false,
+    val presentPakokkuImageBase64: String = "",
+    val presentDailyImageBase64: String = "",
+    val presentWeeklyImageBase64: String = "",
+    val presentThaiImageBase64: String = "",
+    val presentAtakeImageBase64: String = "",
     val lastNotificationTitle: String = "",
     val lastNotificationBody: String = "",
     val lastNotificationNonce: Long = 0L,
@@ -765,6 +877,9 @@ data class DirectChatMessage(
     val senderName: String = "",
     val senderRole: String = "customer",
     val text: String = "",
+    val messageType: String = "text", // "text" | "audio"
+    val audioBase64: String = "",
+    val audioDurationSec: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -776,6 +891,9 @@ data class GroupChatMessage(
     val senderName: String = "",
     val senderRole: String = "customer",
     val text: String = "",
+    val messageType: String = "text", // "text" | "audio"
+    val audioBase64: String = "",
+    val audioDurationSec: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

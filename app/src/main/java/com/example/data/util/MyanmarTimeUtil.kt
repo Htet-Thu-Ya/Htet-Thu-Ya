@@ -79,7 +79,7 @@ object MyanmarTimeUtil {
 
     fun formatTimestamp(ts: Timestamp?): String {
         if (ts == null) return "Just now"
-        return SimpleDateFormat("dd MMM HH:mm", Locale.US).apply {
+        return SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).apply {
             timeZone = YANGON_TZ
         }.format(ts.toDate())
     }
@@ -88,6 +88,44 @@ object MyanmarTimeUtil {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = YANGON_TZ
         }.format(Date(epochMs))
+    }
+
+    fun yangonDay30HourWindow(targetDateIso: String): Pair<Long, Long>? {
+        val clean = targetDateIso.trim()
+        if (!clean.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) return null
+        return try {
+            val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = YANGON_TZ
+            }
+            val startMs = fmt.parse(clean)?.time ?: return null
+            // 30 hours from 00:00 MMT of target date to 06:00 MMT next day
+            startMs to (startMs + 30L * 3_600_000L)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun isWithin30HourWindow(kickoffEpochMs: Long, targetDateIso: String): Boolean {
+        if (kickoffEpochMs <= 0L) return false
+        val window = yangonDay30HourWindow(targetDateIso) ?: return false
+        return kickoffEpochMs in window.first..window.second
+    }
+
+    fun formatFullCountdown(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (epochMs <= 0L) return ""
+        val diff = epochMs - nowMs
+        if (diff <= 0L) return "စတင်နေပြီ"
+        val totalSec = diff / 1000L
+        val days = totalSec / 86_400L
+        val hours = (totalSec % 86_400L) / 3_600L
+        val mins = (totalSec % 3_600L) / 60L
+        val secs = totalSec % 60L
+        return when {
+            days > 0L -> "${days}ရက် ${hours}နာရီ"
+            hours > 0L -> "${hours}နာရီ ${mins}မိနစ်"
+            mins > 0L -> "${mins}မိနစ် ${secs}စက္ကန့်"
+            else -> "${secs}စက္ကန့်"
+        }
     }
 
     fun parseIsoUtcEpochMs(isoUtc: String): Long {

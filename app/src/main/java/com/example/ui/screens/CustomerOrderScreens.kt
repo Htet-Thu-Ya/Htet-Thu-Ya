@@ -69,7 +69,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BettingConfig
 import com.example.data.model.BoardConfig
+import com.example.data.model.H2HMatchSummary
+import com.example.data.model.Lottery2D3DControlConfig
 import com.example.data.model.LotteryDraw
 import com.example.data.model.SportMatch
 import com.example.data.model.SystemGameConfig
@@ -79,6 +82,7 @@ import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
 import com.example.ui.components.BoardTopBarBg
+import com.example.ui.components.H2HMatchAnalysisDialog
 import com.example.ui.components.HideBarSectionHeader
 import com.example.ui.components.LeagueHideBarHeader
 import com.example.ui.components.LeagueQuickSearchSuggestionsRow
@@ -113,6 +117,10 @@ fun SportsOrderScreen(
     balanceKs: Long,
     systemGameConfig: SystemGameConfig = SystemGameConfig(),
     boardConfig: BoardConfig = BoardConfig(),
+    bettingConfig: BettingConfig = BettingConfig(),
+    h2hSummaryState: UiState<H2HMatchSummary>? = null,
+    onFetchH2H: (SportMatch) -> Unit = {},
+    onClearH2H: () -> Unit = {},
     busy: Boolean,
     onBack: () -> Unit,
     onSubmitOrder: (
@@ -152,39 +160,42 @@ fun SportsOrderScreen(
             runCatching { searchFocusRequester.requestFocus() }
         }
     }
-    val todayIsoInit = remember { MyanmarTimeUtil.todayIsoDate() }
-    var selectedDateFilter by remember(boardConfig.activeMatchDateFilter) {
-        val raw = boardConfig.activeMatchDateFilter.trim()
-        mutableStateOf(if (raw.isNotBlank() && raw < todayIsoInit) "" else raw)
-    }
-    LaunchedEffect(boardConfig.activeMatchDateFilter) {
-        val raw = boardConfig.activeMatchDateFilter.trim()
-        val currentToday = MyanmarTimeUtil.todayIsoDate()
-        selectedDateFilter = if (raw.isNotBlank() && raw < currentToday) "" else raw
+    val adminActiveDates = remember(boardConfig.activeMatchDates, boardConfig.activeMatchDateFilter) {
+        val multi = boardConfig.activeMatchDates
+            .map { it.trim() }
+            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+            .distinct()
+        when {
+            multi.isNotEmpty() -> multi
+            boardConfig.activeMatchDateFilter.trim().matches(Regex("""\d{4}-\d{2}-\d{2}""")) ->
+                listOf(boardConfig.activeMatchDateFilter.trim())
+            else -> emptyList()
+        }
     }
     var showLeagueFilterDialog by remember { mutableStateOf(false) }
     var infoMatch by remember { mutableStateOf<SportMatch?>(null) }
+    var h2hMatch by remember { mutableStateOf<SportMatch?>(null) }
     var showSportsTable by remember { mutableStateOf(true) }
     val expandedLeagues = remember { mutableStateMapOf<String, Boolean>() }
     val timeBucket = nowMs / 10_000L
 
-    val openMatches = remember(matchesState, boardConfig.allowedLeagues, timeBucket) {
+    val openMatches = remember(matchesState, boardConfig.allowedLeagues, adminActiveDates, timeBucket) {
         val allOpen = when (matchesState) {
-            is UiState.Success -> matchesState.data.filter {
-                (it.boardSource.isBlank() || it.boardSource == "standard") &&
-                    MyanmarTimeUtil.isMatchBettable(it, nowMs)
+            is UiState.Success -> matchesState.data.filter { m ->
+                val boardOk = (m.boardSource.isBlank() || m.boardSource == "standard") &&
+                    m.visibility == "public" &&
+                    MyanmarTimeUtil.isMatchBettable(m, nowMs)
+                if (!boardOk) return@filter false
+                if (adminActiveDates.isEmpty()) true
+                else {
+                    val kickoff = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                    m.matchDate in adminActiveDates ||
+                        adminActiveDates.any { d -> MyanmarTimeUtil.isWithin30HourWindow(kickoff, d) }
+                }
             }
             else -> emptyList()
         }
-        val allowed = boardConfig.allowedLeagues
-            .filter { lg -> FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) } }
-            .map { it.trim().lowercase(java.util.Locale.US) }
-            .filter { it.isNotBlank() }
-            .toSet()
-        if (allowed.isEmpty()) allOpen
-        else allOpen.filter { m ->
-            FootballFeedService.matchesAllowedLeague(m.league, allowed)
-        }
+        FootballFeedService.filterMatchesForBoard(allOpen, boardConfig.allowedLeagues)
     }
 
     LaunchedEffect(openMatches) {
@@ -199,27 +210,13 @@ fun SportsOrderScreen(
             .sortedWith(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }
 
-    val leagueMatchCounts = remember(openMatches, selectedDateFilter) {
+    val leagueMatchCounts = remember(openMatches) {
         openMatches
-            .filter { selectedDateFilter.isBlank() || it.matchDate == selectedDateFilter }
             .groupingBy { FootballFeedService.canonicalLeagueName(it.league) }
             .eachCount()
     }
 
-    val availableDates = remember(openMatches) {
-        openMatches.map { it.matchDate.trim() }
-            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
-            .distinct()
-            .sorted()
-    }
-
-    LaunchedEffect(availableDates, boardConfig.activeMatchDateFilter) {
-        if (selectedDateFilter.isNotBlank() && availableDates.isNotEmpty() && selectedDateFilter !in availableDates) {
-            selectedDateFilter = ""
-        }
-    }
-
-    val filteredMatches = remember(openMatches, selectedLeaguesFilter, selectedDateFilter, searchQuery) {
+    val filteredMatches = remember(openMatches, selectedLeaguesFilter, searchQuery) {
         val q = searchQuery.trim()
         val filterSet = selectedLeaguesFilter
         val filterLower = filterSet?.map { it.trim().lowercase(java.util.Locale.US) }?.toSet()
@@ -227,9 +224,8 @@ fun SportsOrderScreen(
             val leagueOk = q.isNotBlank() ||
                 filterLower == null ||
                 (filterLower.isNotEmpty() && FootballFeedService.matchesAllowedLeague(m.league, filterLower))
-            val dateOk = selectedDateFilter.isBlank() || m.matchDate == selectedDateFilter
             val searchOk = q.isBlank() || FootballFeedService.matchesSearchQuery(m.league, m.homeTeam, m.awayTeam, q)
-            leagueOk && dateOk && searchOk
+            leagueOk && searchOk
         }
     }
 
@@ -259,14 +255,25 @@ fun SportsOrderScreen(
         if (earliestKickoffMs > 0L) earliestKickoffMs + (135L * 60_000L) else 0L
     }
     val hasExpiredPick = earliestKickoffMs in 1L..nowMs
-    val minSelections = if (isParlay) 2 else 1
-    val minAllowedStake = systemGameConfig.minStakeKs.coerceAtLeast(100L)
-    val maxAllowedStake = systemGameConfig.maxStakeKs.coerceAtLeast(minAllowedStake)
+    val minSelections = if (isParlay) bettingConfig.minParlayLegs.coerceIn(2, 12) else 1
+    val maxSelections = if (isParlay) bettingConfig.maxParlayLegs.coerceIn(minSelections, 20) else 1
+    val minAllowedStake = if (isParlay) {
+        maxOf(systemGameConfig.minStakeKs, bettingConfig.minParlayStakeKs).coerceAtLeast(100L)
+    } else {
+        systemGameConfig.minStakeKs.coerceAtLeast(100L)
+    }
+    val maxAllowedStake = if (isParlay) {
+        minOf(systemGameConfig.maxStakeKs, bettingConfig.maxParlayStakeKs).coerceAtLeast(minAllowedStake)
+    } else {
+        systemGameConfig.maxStakeKs.coerceAtLeast(minAllowedStake)
+    }
+    val payoutWithinCap = !isParlay || bettingConfig.maxParlayPayoutKs <= 0L || potentialGross <= bettingConfig.maxParlayPayoutKs
     val canSubmit = !busy &&
         !isFootballPaused &&
         !hasExpiredPick &&
-        selectedPicks.size >= minSelections &&
+        selectedPicks.size in minSelections..maxSelections &&
         parsedStake in minAllowedStake..maxAllowedStake &&
+        payoutWithinCap &&
         parsedStake <= balanceKs
 
     Scaffold(
@@ -398,7 +405,7 @@ fun SportsOrderScreen(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (showSearchBar || availableDates.size > 1) {
+                        if (showSearchBar) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -406,83 +413,42 @@ fun SportsOrderScreen(
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (showSearchBar) {
-                                    OutlinedTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        placeholder = { Text("အသင်း / လိဂ် ရှာရန်...") },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                        trailingIcon = {
-                                            if (searchQuery.isNotBlank()) {
-                                                IconButton(onClick = { searchQuery = "" }) {
-                                                    Icon(Icons.Default.Close, contentDescription = "Clear")
-                                                }
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("အသင်း / လိဂ် ရှာရန်...") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (searchQuery.isNotBlank()) {
+                                            IconButton(onClick = { searchQuery = "" }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear")
                                             }
-                                        },
-                                        singleLine = true,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedContainerColor = Color.White,
-                                            unfocusedContainerColor = Color.White,
-                                            focusedTextColor = InkDark,
-                                            unfocusedTextColor = InkDark
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(searchFocusRequester)
-                                            .testTag("sports_team_search_input")
+                                        }
+                                    },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White,
+                                        focusedTextColor = InkDark,
+                                        unfocusedTextColor = InkDark
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester)
+                                        .testTag("sports_team_search_input")
+                                )
+                                if (searchQuery.isNotBlank()) {
+                                    LeagueQuickSearchSuggestionsRow(
+                                        query = searchQuery,
+                                        leagueMatchCounts = leagueMatchCounts,
+                                        accentColor = PitchEmeraldDark,
+                                        onPickLeague = { pickedLeague ->
+                                            selectedLeaguesFilter = setOf(pickedLeague)
+                                            expandedLeagues[pickedLeague] = true
+                                            searchQuery = ""
+                                            showSearchBar = false
+                                        }
                                     )
-                                    if (searchQuery.isNotBlank()) {
-                                        LeagueQuickSearchSuggestionsRow(
-                                            query = searchQuery,
-                                            leagueMatchCounts = leagueMatchCounts,
-                                            accentColor = PitchEmeraldDark,
-                                            onPickLeague = { pickedLeague ->
-                                                selectedLeaguesFilter = setOf(pickedLeague)
-                                                expandedLeagues[pickedLeague] = true
-                                                if (selectedDateFilter.isNotBlank()) {
-                                                    val hasOnDate = openMatches.any {
-                                                        it.matchDate == selectedDateFilter &&
-                                                            FootballFeedService.canonicalLeagueName(it.league)
-                                                                .equals(pickedLeague, ignoreCase = true)
-                                                    }
-                                                    if (!hasOnDate && openMatches.any {
-                                                            FootballFeedService.canonicalLeagueName(it.league)
-                                                                .equals(pickedLeague, ignoreCase = true)
-                                                        }
-                                                    ) {
-                                                        selectedDateFilter = ""
-                                                    }
-                                                }
-                                                searchQuery = ""
-                                                showSearchBar = false
-                                            }
-                                        )
-                                    }
-                                }
-                                if (availableDates.isNotEmpty()) {
-                                    val todayIso = remember(timeBucket) { MyanmarTimeUtil.todayIsoDate() }
-                                    val tomorrowIso = remember(timeBucket) { MyanmarTimeUtil.formatMatchDateIso(nowMs + 86_400_000L) }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        item {
-                                            FilterChip(
-                                                selected = selectedDateFilter.isBlank(),
-                                                onClick = { selectedDateFilter = "" },
-                                                label = { Text("အားလုံး") }
-                                            )
-                                        }
-                                        items(availableDates) { dateIso ->
-                                            val label = when (dateIso) {
-                                                todayIso -> "ယနေ့ ($dateIso)"
-                                                tomorrowIso -> "မနက်ဖြန် ($dateIso)"
-                                                else -> dateIso
-                                            }
-                                            FilterChip(
-                                                selected = selectedDateFilter == dateIso,
-                                                onClick = { selectedDateFilter = dateIso },
-                                                label = { Text(label) }
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -633,13 +599,21 @@ fun SportsOrderScreen(
                                                 selectedPickKey = currentPick?.pickKey,
                                                 onShowInfo = { infoMatch = match },
                                                 nowMs = nowMs,
+                                                onShowH2H = {
+                                                    h2hMatch = match
+                                                    onFetchH2H(match)
+                                                },
                                                 onSelect = { label, odds, pickKey ->
                                                     if (!isFootballPaused && MyanmarTimeUtil.isMatchBettable(match, nowMs)) {
                                                         if (currentPick?.pickKey == pickKey) {
                                                             selectedPicks.remove(match.id)
                                                         } else {
-                                                            if (!isParlay) selectedPicks.clear()
-                                                            selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                            if (!isParlay) {
+                                                                selectedPicks.clear()
+                                                                selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                            } else if (selectedPicks.size < maxSelections) {
+                                                                selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -679,6 +653,17 @@ fun SportsOrderScreen(
             onDismiss = { infoMatch = null }
         )
     }
+
+    h2hMatch?.let { m ->
+        H2HMatchAnalysisDialog(
+            match = m,
+            summaryState = h2hSummaryState,
+            onDismiss = {
+                h2hMatch = null
+                onClearH2H()
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -687,6 +672,7 @@ fun ThreeDLotteryScreen(
     drawsState: UiState<List<LotteryDraw>>,
     balanceKs: Long,
     systemGameConfig: SystemGameConfig = SystemGameConfig(),
+    lottery2D3DConfig: Lottery2D3DControlConfig = Lottery2D3DControlConfig(),
     busy: Boolean,
     embeddedInHub: Boolean = false,
     onBack: () -> Unit,
@@ -724,15 +710,24 @@ fun ThreeDLotteryScreen(
         else generate3DPermutations(digitsInput)
     }
 
+    val hot3DSet = remember(lottery2D3DConfig.hotNumbers3D) {
+        lottery2D3DConfig.hotNumbers3D.map { it.trim().padStart(3, '0') }.filter { it.length == 3 }.toSet()
+    }
+    val blocked3DNums = numbersToBet.filter { it in hot3DSet }
+    val breakLimit3D = lottery2D3DConfig.breakLimit3DKs.coerceAtLeast(0L)
+
     val stakePerNumber = stakePerNumberInput.toLongOrNull() ?: 0L
     val totalStake = stakePerNumber * numbersToBet.size
     val drawMultiplier = openDraw?.payoutMultiplier ?: systemGameConfig.threeDPayoutMultiplier
     val minAllowedStake = systemGameConfig.minStakeKs.coerceAtLeast(100L)
     val maxAllowedStake = systemGameConfig.maxStakeKs.coerceAtLeast(minAllowedStake)
+    val withinBreakLimit = breakLimit3D <= 0L || stakePerNumber <= breakLimit3D
     val canSubmit = !busy &&
         !isGamesPaused &&
         openDraw != null &&
         numbersToBet.isNotEmpty() &&
+        blocked3DNums.isEmpty() &&
+        withinBreakLimit &&
         stakePerNumber >= 100L &&
         totalStake in minAllowedStake..maxAllowedStake &&
         totalStake <= balanceKs
@@ -852,13 +847,52 @@ fun ThreeDLotteryScreen(
                             Text("R (အကွက်ပတ် အားလုံးတွဲထိုးမည်)", color = InkDark)
                         }
 
+                        if (hot3DSet.isNotEmpty() || breakLimit3D > 0L) {
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
+                                color = Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (hot3DSet.isNotEmpty()) {
+                                        Text(
+                                            text = "ပိတ်ဂဏန်း (3D): ${hot3DSet.sorted().joinToString(", ")}",
+                                            color = Color(0xFFB45309),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (breakLimit3D > 0L) {
+                                        Text(
+                                            text = "၁ ကွက် အများဆုံး Limit: ${formatKs(breakLimit3D)}",
+                                            color = Color(0xFF92400E),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    if (blocked3DNums.isNotEmpty()) {
+                                        Text(
+                                            text = "ရွေးထားသော ${blocked3DNums.joinToString(", ")} သည် ပိတ်ဂဏန်းဖြစ်နေပါသည်",
+                                            color = Color(0xFFB91C1C),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (numbersToBet.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 numbersToBet.forEach { n ->
-                                    Surface(color = PitchEmeraldDark, shape = RoundedCornerShape(8.dp)) {
+                                    val isBlocked = n in hot3DSet
+                                    Surface(
+                                        color = if (isBlocked) Color(0xFFB91C1C) else PitchEmeraldDark,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
                                         Text(
-                                            text = n,
+                                            text = if (isBlocked) "× $n" else n,
                                             color = Color.White,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

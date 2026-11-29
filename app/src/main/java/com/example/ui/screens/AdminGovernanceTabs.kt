@@ -124,9 +124,10 @@ fun AdminFinancialOverviewTab(
     walletRequests: List<WalletRequest>,
     transactions: List<LedgerTransaction> = emptyList(),
     paymentAccounts: List<PaymentAccount>,
+    admins: List<AdminMember> = emptyList(),
     isOwnerAdmin: Boolean = true,
     busy: Boolean,
-    onSavePaymentAccount: (id: String?, providerName: String, accountName: String, accountNumber: String, note: String, active: Boolean) -> Unit,
+    onSavePaymentAccount: (id: String?, providerName: String, accountName: String, accountNumber: String, note: String, active: Boolean, ownerAdminId: String, ownerAdminName: String) -> Unit,
     onDeletePaymentAccount: (String) -> Unit,
     onEditWalletRequest: (
         reqId: String,
@@ -137,8 +138,10 @@ fun AdminFinancialOverviewTab(
         status: String,
         adminNote: String,
         isHidden: Boolean,
-        receiptImageBase64: String?
-    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+        receiptImageBase64: String?,
+        targetAdminId: String?,
+        targetAdminName: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onDeleteWalletRequest: (String) -> Unit = {},
     onEditTransaction: (
         txId: String,
@@ -442,7 +445,7 @@ fun AdminFinancialOverviewTab(
                                         }
                                         StatusBadge(req.status)
                                         IconButton(onClick = {
-                                            onEditWalletRequest(req.id, req.amountKs, req.netAmountKs, req.channel, req.referenceNote, req.status, req.adminNote, !req.isHidden, null)
+                                            onEditWalletRequest(req.id, req.amountKs, req.netAmountKs, req.channel, req.referenceNote, req.status, req.adminNote, !req.isHidden, null, null, null)
                                         }) {
                                             Icon(if (req.isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Toggle Hide Wallet Request", tint = InkMuted)
                                         }
@@ -457,6 +460,9 @@ fun AdminFinancialOverviewTab(
                                     }
                                 }
                                 Text("${formatKs(req.amountKs)} (Net: ${formatKs(req.netAmountKs)}) • ${req.channel}", color = PitchEmeraldDark, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
+                                if (req.targetAdminName.isNotBlank()) {
+                                    Text("တာဝန်ခံ Admin: ${req.targetAdminName}", color = Color(0xFF0369A1), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                }
                                 Text("Ref: ${req.referenceNote} • ${formatTimestamp(req.createdAt)}", color = InkMuted, style = MaterialTheme.typography.bodySmall)
                                 if (req.receiptImageBase64.isNotBlank()) {
                                     Spacer(Modifier.height(4.dp))
@@ -563,10 +569,12 @@ fun AdminFinancialOverviewTab(
     if (showCreateAccountDialog) {
         PaymentAccountDialog(
             initial = null,
+            admins = admins,
+            isOwnerAdmin = isOwnerAdmin,
             onDismiss = { showCreateAccountDialog = false },
-            onSave = { provider, name, number, note, active ->
+            onSave = { provider, name, number, note, active, ownerId, ownerName ->
                 showCreateAccountDialog = false
-                onSavePaymentAccount(null, provider, name, number, note, active)
+                onSavePaymentAccount(null, provider, name, number, note, active, ownerId, ownerName)
             }
         )
     }
@@ -574,10 +582,12 @@ fun AdminFinancialOverviewTab(
     editingAccount?.let { acc ->
         PaymentAccountDialog(
             initial = acc,
+            admins = admins,
+            isOwnerAdmin = isOwnerAdmin,
             onDismiss = { editingAccount = null },
-            onSave = { provider, name, number, note, active ->
+            onSave = { provider, name, number, note, active, ownerId, ownerName ->
                 editingAccount = null
-                onSavePaymentAccount(acc.id, provider, name, number, note, active)
+                onSavePaymentAccount(acc.id, provider, name, number, note, active, ownerId, ownerName)
             }
         )
     }
@@ -585,11 +595,13 @@ fun AdminFinancialOverviewTab(
     editingWalletReq?.let { req ->
         EditWalletRequestDialog(
             req = req,
+            admins = admins,
+            isOwnerAdmin = isOwnerAdmin,
             onDismiss = { editingWalletReq = null },
-            onSave = { amt, net, ch, ref, st, note, hid, receiptB64 ->
+            onSave = { amt, net, ch, ref, st, note, hid, receiptB64, tAdminId, tAdminName ->
                 val id = req.id
                 editingWalletReq = null
-                onEditWalletRequest(id, amt, net, ch, ref, st, note, hid, receiptB64)
+                onEditWalletRequest(id, amt, net, ch, ref, st, note, hid, receiptB64, tAdminId, tAdminName)
             }
         )
     }
@@ -652,17 +664,25 @@ fun AdminFinancialOverviewTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PaymentAccountDialog(
     initial: PaymentAccount?,
+    admins: List<AdminMember> = emptyList(),
+    isOwnerAdmin: Boolean = true,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, Boolean) -> Unit
+    onSave: (String, String, String, String, Boolean, String, String) -> Unit
 ) {
     var provider by remember { mutableStateOf(initial?.providerName ?: "KBZPay") }
     var accountName by remember { mutableStateOf(initial?.accountName ?: "") }
     var accountNumber by remember { mutableStateOf(initial?.accountNumber ?: "") }
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var active by remember { mutableStateOf(initial?.active ?: true) }
+    var ownerAdminId by remember { mutableStateOf(initial?.ownerAdminId ?: "") }
+    var ownerAdminName by remember { mutableStateOf(initial?.ownerAdminName ?: "") }
+    val secondAdmins = remember(admins) {
+        admins.filter { it.role != "owner" && it.isActiveMember() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -673,6 +693,29 @@ private fun PaymentAccountDialog(
                 OutlinedTextField(value = accountName, onValueChange = { accountName = it }, label = { Text("အကောင့်အမည်") }, singleLine = true)
                 OutlinedTextField(value = accountNumber, onValueChange = { accountNumber = it }, label = { Text("ဖုန်း / ဘဏ်အကောင့်နံပါတ်") }, singleLine = true)
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("မှတ်ချက်") }, singleLine = true)
+                if (isOwnerAdmin && secondAdmins.isNotEmpty()) {
+                    Text("တာဝန်ခံ Admin (Second Admin Float ချိတ်ဆက်ရန်)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = ownerAdminId.isBlank(),
+                            onClick = {
+                                ownerAdminId = ""
+                                ownerAdminName = ""
+                            },
+                            label = { Text("Main Admin") }
+                        )
+                        secondAdmins.forEach { adm ->
+                            FilterChip(
+                                selected = ownerAdminId == adm.userId,
+                                onClick = {
+                                    ownerAdminId = adm.userId
+                                    ownerAdminName = adm.displayName.ifBlank { "Second Admin" }
+                                },
+                                label = { Text("${adm.displayName.ifBlank { "Second Admin" }} (${formatKs(adm.walletBalanceKs)})") }
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("အသုံးပြုခွင့် ဖွင့်မည်")
                     Switch(checked = active, onCheckedChange = { active = it })
@@ -681,7 +724,7 @@ private fun PaymentAccountDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(provider, accountName, accountNumber, note, active) },
+                onClick = { onSave(provider, accountName, accountNumber, note, active, ownerAdminId, ownerAdminName) },
                 enabled = provider.isNotBlank() && accountName.isNotBlank() && accountNumber.isNotBlank()
             ) {
                 Text("သိမ်းဆည်းမည်")
@@ -1410,11 +1453,15 @@ fun AdminSystemSettingsTab(
     fun buildCurrentConfig(
         nextEnabled: List<String> = enabledGames,
         nextDisabled: List<String> = disabledGames,
-        nextReopenMap: Map<String, Long> = perGameReopenAtMs
+        nextReopenMap: Map<String, Long> = perGameReopenAtMs,
+        nextFootballPaused: Boolean = footballPaused,
+        nextFootballReopenAtMs: Long = footballReopenAtMs,
+        nextGamesPaused: Boolean = gamesPaused,
+        nextGamesReopenAtMs: Long = gamesReopenAtMs
     ): SystemGameConfig {
         val now = System.currentTimeMillis()
-        val fbActive = footballPaused && (footballReopenAtMs <= 0L || footballReopenAtMs > now)
-        val gmActive = gamesPaused && (gamesReopenAtMs <= 0L || gamesReopenAtMs > now)
+        val fbActive = nextFootballPaused && (nextFootballReopenAtMs <= 0L || nextFootballReopenAtMs > now)
+        val gmActive = nextGamesPaused && (nextGamesReopenAtMs <= 0L || nextGamesReopenAtMs > now)
         val cleanedDisabled = nextDisabled.distinct().filter { k ->
             val reopen = nextReopenMap[k] ?: 0L
             reopen <= 0L || reopen > now
@@ -1437,9 +1484,9 @@ fun AdminSystemSettingsTab(
             hideTwoD = hideTwoD,
             hideThreeD = hideThreeD,
             footballPaused = fbActive,
-            footballReopenAtMs = if (fbActive) footballReopenAtMs else 0L,
+            footballReopenAtMs = if (fbActive) nextFootballReopenAtMs else 0L,
             gamesPaused = gmActive,
-            gamesReopenAtMs = if (gmActive) gamesReopenAtMs else 0L
+            gamesReopenAtMs = if (gmActive) nextGamesReopenAtMs else 0L
         )
     }
 
@@ -1725,9 +1772,17 @@ fun AdminSystemSettingsTab(
                                     }
                                     Switch(
                                         checked = footballStillPaused,
+                                        enabled = !busy,
                                         onCheckedChange = { checked ->
+                                            val nextReopen = if (checked) footballReopenAtMs else 0L
                                             footballPaused = checked
-                                            if (!checked) footballReopenAtMs = 0L
+                                            footballReopenAtMs = nextReopen
+                                            onSaveSystemGameConfig(
+                                                buildCurrentConfig(
+                                                    nextFootballPaused = checked,
+                                                    nextFootballReopenAtMs = nextReopen
+                                                )
+                                            )
                                         },
                                         modifier = Modifier.testTag("pause_football_switch")
                                     )
@@ -1754,10 +1809,18 @@ fun AdminSystemSettingsTab(
                                         FilterChip(
                                             selected = if (mins == 0L) (footballStillPaused && footballReopenAtMs == 0L)
                                             else false,
+                                            enabled = !busy,
                                             onClick = {
+                                                val nextReopen = if (mins == 0L) 0L else System.currentTimeMillis() + mins * 60_000L
                                                 footballPaused = true
-                                                footballReopenAtMs = if (mins == 0L) 0L else System.currentTimeMillis() + mins * 60_000L
+                                                footballReopenAtMs = nextReopen
                                                 if (mins > 0L) footballMinutesInput = mins.toString()
+                                                onSaveSystemGameConfig(
+                                                    buildCurrentConfig(
+                                                        nextFootballPaused = true,
+                                                        nextFootballReopenAtMs = nextReopen
+                                                    )
+                                                )
                                             },
                                             label = { Text(lbl) }
                                         )
@@ -1777,10 +1840,18 @@ fun AdminSystemSettingsTab(
                                         modifier = Modifier.weight(1f)
                                     )
                                     OutlinedButton(
+                                        enabled = !busy,
                                         onClick = {
                                             val mins = (footballMinutesInput.toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                                            val nextReopen = System.currentTimeMillis() + mins * 60_000L
                                             footballPaused = true
-                                            footballReopenAtMs = System.currentTimeMillis() + mins * 60_000L
+                                            footballReopenAtMs = nextReopen
+                                            onSaveSystemGameConfig(
+                                                buildCurrentConfig(
+                                                    nextFootballPaused = true,
+                                                    nextFootballReopenAtMs = nextReopen
+                                                )
+                                            )
                                         },
                                         modifier = Modifier.testTag("apply_football_reopen_minutes")
                                     ) {
@@ -1828,9 +1899,17 @@ fun AdminSystemSettingsTab(
                                     }
                                     Switch(
                                         checked = gamesStillPaused,
+                                        enabled = !busy,
                                         onCheckedChange = { checked ->
+                                            val nextReopen = if (checked) gamesReopenAtMs else 0L
                                             gamesPaused = checked
-                                            if (!checked) gamesReopenAtMs = 0L
+                                            gamesReopenAtMs = nextReopen
+                                            onSaveSystemGameConfig(
+                                                buildCurrentConfig(
+                                                    nextGamesPaused = checked,
+                                                    nextGamesReopenAtMs = nextReopen
+                                                )
+                                            )
                                         },
                                         modifier = Modifier.testTag("pause_games_switch")
                                     )
@@ -1857,10 +1936,18 @@ fun AdminSystemSettingsTab(
                                         FilterChip(
                                             selected = if (mins == 0L) (gamesStillPaused && gamesReopenAtMs == 0L)
                                             else false,
+                                            enabled = !busy,
                                             onClick = {
+                                                val nextReopen = if (mins == 0L) 0L else System.currentTimeMillis() + mins * 60_000L
                                                 gamesPaused = true
-                                                gamesReopenAtMs = if (mins == 0L) 0L else System.currentTimeMillis() + mins * 60_000L
+                                                gamesReopenAtMs = nextReopen
                                                 if (mins > 0L) gamesMinutesInput = mins.toString()
+                                                onSaveSystemGameConfig(
+                                                    buildCurrentConfig(
+                                                        nextGamesPaused = true,
+                                                        nextGamesReopenAtMs = nextReopen
+                                                    )
+                                                )
                                             },
                                             label = { Text(lbl) }
                                         )
@@ -1880,10 +1967,18 @@ fun AdminSystemSettingsTab(
                                         modifier = Modifier.weight(1f)
                                     )
                                     OutlinedButton(
+                                        enabled = !busy,
                                         onClick = {
                                             val mins = (gamesMinutesInput.toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                                            val nextReopen = System.currentTimeMillis() + mins * 60_000L
                                             gamesPaused = true
-                                            gamesReopenAtMs = System.currentTimeMillis() + mins * 60_000L
+                                            gamesReopenAtMs = nextReopen
+                                            onSaveSystemGameConfig(
+                                                buildCurrentConfig(
+                                                    nextGamesPaused = true,
+                                                    nextGamesReopenAtMs = nextReopen
+                                                )
+                                            )
                                         },
                                         modifier = Modifier.testTag("apply_games_reopen_minutes")
                                     ) {

@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -77,7 +81,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -1245,20 +1251,36 @@ private fun LotteryCalendarSubview(
     }
 }
 
+private data class GiftCardItem(
+    val title: String,
+    val body: String,
+    val imageBase64: String
+)
+
+@Composable
+private fun rememberDecodedBase64Bitmap(base64: String) = remember(base64) {
+    if (base64.isBlank()) null
+    else runCatching {
+        val clean = base64.substringAfter("base64,", base64)
+        val bytes = Base64.decode(clean, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
+}
+
 @Composable
 private fun LotteryPresentSubview(
     config: Lottery2D3DControlConfig,
     onOpenQualityRating: () -> Unit
 ) {
-    var selectedCardDetail by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedCardDetail by remember { mutableStateOf<GiftCardItem?>(null) }
 
     val presentCards = remember(config) {
         listOf(
-            "ပခုက္ကူ ရွှေစွန်ညို" to config.presentPakokku,
-            "နေ့တိုက်ကဒ်" to config.presentDailyCard,
-            "တစ်ပတ်စာကဒ်" to config.presentWeeklyCard,
-            "Thai Cards (နေ့တိုက်ထိုင်းကဒ်)" to config.presentThaiCard,
-            "Atake Cards (အတိတ်စာရွက်)" to config.presentAtakeCard
+            GiftCardItem("ပခုက္ကူ ရွှေစွန်ညို", config.presentPakokku, config.presentPakokkuImageBase64),
+            GiftCardItem("နေ့တိုက်ကဒ်", config.presentDailyCard, config.presentDailyImageBase64),
+            GiftCardItem("တစ်ပတ်စာကဒ်", config.presentWeeklyCard, config.presentWeeklyImageBase64),
+            GiftCardItem("Thai Cards (နေ့တိုက်ထိုင်းကဒ်)", config.presentThaiCard, config.presentThaiImageBase64),
+            GiftCardItem("Atake Cards (အတိတ်စာရွက်)", config.presentAtakeCard, config.presentAtakeImageBase64)
         )
     }
 
@@ -1316,85 +1338,118 @@ private fun LotteryPresentSubview(
             }
         }
 
-        items(presentCards.withIndex().toList(), key = { it.index }) { (idx, itemPair) ->
-            val (title, body) = itemPair
+        items(presentCards.withIndex().toList(), key = { it.index }) { (idx, card) ->
+            val decodedImg = rememberDecodedBase64Bitmap(card.imageBase64)
             Card(
                 colors = CardDefaults.cardColors(containerColor = LotteryHubIvory),
                 border = BorderStroke(1.dp, LotteryHubIvoryBorder),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { selectedCardDetail = title to body }
+                    .clickable { selectedCardDetail = card }
                     .testTag("present_card_$idx")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(LotteryHubTealSoft, RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = title,
-                                tint = LotteryHubTeal,
-                                modifier = Modifier.size(22.dp)
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(LotteryHubTealSoft, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = card.title,
+                                    tint = LotteryHubTeal,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = card.title,
+                                    color = LotteryHubInk,
+                                    fontFamily = ManropeFontFamily,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = card.body,
+                                    color = LotteryHubMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = title,
-                                color = LotteryHubInk,
-                                fontFamily = ManropeFontFamily,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = body,
-                                color = LotteryHubMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open ${card.title}",
+                            tint = LotteryHubTeal
+                        )
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open $title",
-                        tint = LotteryHubTeal
-                    )
+                    if (decodedImg != null) {
+                        Image(
+                            bitmap = decodedImg,
+                            contentDescription = card.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(150.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
                 }
             }
         }
     }
 
-    selectedCardDetail?.let { (title, body) ->
+    selectedCardDetail?.let { card ->
+        val decodedFull = rememberDecodedBase64Bitmap(card.imageBase64)
         AlertDialog(
             onDismissRequest = { selectedCardDetail = null },
             containerColor = LotteryHubIvory,
             title = {
                 Text(
-                    text = title,
+                    text = card.title,
                     color = LotteryHubTeal,
                     fontFamily = SyneFontFamily,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                Text(
-                    text = body,
-                    color = LotteryHubInk,
-                    fontFamily = ManropeFontFamily,
-                    style = MaterialTheme.typography.bodyLarge
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (decodedFull != null) {
+                        Image(
+                            bitmap = decodedFull,
+                            contentDescription = card.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp, max = 300.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                    Text(
+                        text = card.body,
+                        color = LotteryHubInk,
+                        fontFamily = ManropeFontFamily,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
             },
             confirmButton = {
                 Button(

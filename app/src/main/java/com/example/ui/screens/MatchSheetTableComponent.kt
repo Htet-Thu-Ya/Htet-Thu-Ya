@@ -272,17 +272,19 @@ fun AdminMatchSheetTableTab(
     }
 
     val openLiveGoogleSheet: () -> Unit = {
-        val rawCandidate = sheetUrlInput.ifBlank { boardConfig.googleSheetCsvUrl }
-        val editUrl = boardConfig.googleSheetEditUrl.ifBlank {
-            FootballFeedService.normalizeGoogleSheetEditUrl(rawCandidate)
-        }
+        val rawCandidate = sheetUrlInput.trim().ifBlank { boardConfig.googleSheetCsvUrl.trim() }
+        val normalizedEdit = FootballFeedService.normalizeGoogleSheetEditUrl(rawCandidate)
+        val editUrl = normalizedEdit.ifBlank { boardConfig.googleSheetEditUrl.trim() }
         if (editUrl.isBlank()) {
             showSyncDialog = true
-            Toast.makeText(context, "Google Sheet Link ထည့်သွင်းပါ သို့မဟုတ် Sheet အသစ်ဖွင့်ပါ", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Google Sheet Link ထည့်သွင်းပါ သို့မဟုတ် Sync မှ ချိတ်ဆက်ပါ", Toast.LENGTH_SHORT).show()
         } else {
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(editUrl)))
-            } catch (_: Exception) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(editUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure {
                 Toast.makeText(context, "Google Sheet ဖွင့်မရပါ ($editUrl)", Toast.LENGTH_SHORT).show()
             }
         }

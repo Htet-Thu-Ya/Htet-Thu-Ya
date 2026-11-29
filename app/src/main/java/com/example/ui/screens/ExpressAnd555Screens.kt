@@ -90,7 +90,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.example.data.betting.KyayFormatter
 import com.example.data.betting.MatchSheetCsvCodec
+import com.example.data.model.BettingConfig
 import com.example.data.model.BoardConfig
+import com.example.data.model.H2HMatchSummary
 import com.example.data.model.SportMatch
 import com.example.data.model.SystemGameConfig
 import com.example.data.model.UiState
@@ -102,6 +104,7 @@ import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
 import com.example.ui.components.BoardTopBarBg
 import com.example.ui.components.ConfirmAutoSyncDialog
+import com.example.ui.components.H2HMatchAnalysisDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FiveFiveFiveDarkCanvas
 import com.example.ui.components.FiveFiveFiveLeagueHeaderStrip
@@ -128,6 +131,7 @@ import com.example.ui.components.TeamLogoAvatar
 import com.example.ui.components.buildOrderKickoffSummaryText
 import com.example.ui.components.formatEpochDateTime
 import com.example.ui.components.parseMatchKickoffEpochMs
+import com.example.ui.theme.AdminCrimson
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.DeepPitchElevated
 import com.example.ui.theme.InkDark
@@ -147,6 +151,10 @@ fun ExpressOddsOrderScreen(
     balanceKs: Long,
     systemGameConfig: SystemGameConfig,
     boardConfig: BoardConfig,
+    bettingConfig: BettingConfig = BettingConfig(),
+    h2hSummaryState: UiState<H2HMatchSummary>? = null,
+    onFetchH2H: (SportMatch) -> Unit = {},
+    onClearH2H: () -> Unit = {},
     busy: Boolean,
     onBack: () -> Unit,
     onSubmitOrder: (
@@ -185,18 +193,21 @@ fun ExpressOddsOrderScreen(
             runCatching { searchFocusRequester.requestFocus() }
         }
     }
-    val todayIsoInit = remember { MyanmarTimeUtil.todayIsoDate() }
-    var selectedDateFilter by remember(boardMode, boardConfig.activeMatchDateFilter) {
-        val raw = boardConfig.activeMatchDateFilter.trim()
-        mutableStateOf(if (raw.isNotBlank() && raw < todayIsoInit) "" else raw)
-    }
-    LaunchedEffect(boardConfig.activeMatchDateFilter) {
-        val raw = boardConfig.activeMatchDateFilter.trim()
-        val currentToday = MyanmarTimeUtil.todayIsoDate()
-        selectedDateFilter = if (raw.isNotBlank() && raw < currentToday) "" else raw
+    val adminActiveDates = remember(boardConfig.activeMatchDates, boardConfig.activeMatchDateFilter) {
+        val multi = boardConfig.activeMatchDates
+            .map { it.trim() }
+            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+            .distinct()
+        when {
+            multi.isNotEmpty() -> multi
+            boardConfig.activeMatchDateFilter.trim().matches(Regex("""\d{4}-\d{2}-\d{2}""")) ->
+                listOf(boardConfig.activeMatchDateFilter.trim())
+            else -> emptyList()
+        }
     }
     var showLeagueFilterDialog by remember { mutableStateOf(false) }
     var infoMatch by remember { mutableStateOf<SportMatch?>(null) }
+    var h2hMatch by remember { mutableStateOf<SportMatch?>(null) }
     var showBoardTable by remember { mutableStateOf(true) }
     val expandedLeagues = remember(boardMode) { mutableStateMapOf<String, Boolean>() }
 
@@ -206,24 +217,23 @@ fun ExpressOddsOrderScreen(
         isIndividuallyDisabled
     val timeBucket = nowMs / 10_000L
 
-    val openMatches = remember(matchesState, boardMode, boardConfig.allowedLeagues, timeBucket) {
+    val openMatches = remember(matchesState, boardMode, boardConfig.allowedLeagues, adminActiveDates, timeBucket) {
         val allOpen = when (matchesState) {
-            is UiState.Success -> matchesState.data.filter {
-                it.boardSource == boardMode &&
-                    it.visibility == "public" &&
-                    MyanmarTimeUtil.isMatchBettable(it, nowMs)
+            is UiState.Success -> matchesState.data.filter { m ->
+                val boardOk = m.boardSource == boardMode &&
+                    m.visibility == "public" &&
+                    MyanmarTimeUtil.isMatchBettable(m, nowMs)
+                if (!boardOk) return@filter false
+                if (adminActiveDates.isEmpty()) true
+                else {
+                    val kickoff = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                    m.matchDate in adminActiveDates ||
+                        adminActiveDates.any { d -> MyanmarTimeUtil.isWithin30HourWindow(kickoff, d) }
+                }
             }
             else -> emptyList()
         }
-        val allowed = boardConfig.allowedLeagues
-            .filter { lg -> FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) } }
-            .map { it.trim().lowercase(java.util.Locale.US) }
-            .filter { it.isNotBlank() }
-            .toSet()
-        if (allowed.isEmpty()) allOpen
-        else allOpen.filter { m ->
-            FootballFeedService.matchesAllowedLeague(m.league, allowed)
-        }
+        FootballFeedService.filterMatchesForBoard(allOpen, boardConfig.allowedLeagues)
     }
 
     LaunchedEffect(openMatches) {
@@ -238,27 +248,13 @@ fun ExpressOddsOrderScreen(
             .sortedWith(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }
 
-    val leagueMatchCounts = remember(openMatches, selectedDateFilter) {
+    val leagueMatchCounts = remember(openMatches) {
         openMatches
-            .filter { selectedDateFilter.isBlank() || it.matchDate == selectedDateFilter }
             .groupingBy { FootballFeedService.canonicalLeagueName(it.league) }
             .eachCount()
     }
 
-    val availableDates = remember(openMatches) {
-        openMatches.map { it.matchDate.trim() }
-            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
-            .distinct()
-            .sorted()
-    }
-
-    LaunchedEffect(availableDates, boardConfig.activeMatchDateFilter) {
-        if (selectedDateFilter.isNotBlank() && availableDates.isNotEmpty() && selectedDateFilter !in availableDates) {
-            selectedDateFilter = ""
-        }
-    }
-
-    val filteredMatches = remember(openMatches, selectedLeaguesFilter, selectedDateFilter, searchQuery) {
+    val filteredMatches = remember(openMatches, selectedLeaguesFilter, searchQuery) {
         val q = searchQuery.trim()
         val filterSet = selectedLeaguesFilter
         val filterLower = filterSet?.map { it.trim().lowercase(java.util.Locale.US) }?.toSet()
@@ -266,10 +262,9 @@ fun ExpressOddsOrderScreen(
             val leagueOk = q.isNotBlank() ||
                 filterLower == null ||
                 (filterLower.isNotEmpty() && FootballFeedService.matchesAllowedLeague(m.league, filterLower))
-            val dateOk = selectedDateFilter.isBlank() || m.matchDate == selectedDateFilter
             val searchOk = q.isBlank() ||
                 FootballFeedService.matchesSearchQuery(m.league, m.homeTeam, m.awayTeam, q)
-            leagueOk && dateOk && searchOk
+            leagueOk && searchOk
         }
     }
 
@@ -299,14 +294,25 @@ fun ExpressOddsOrderScreen(
         if (earliestKickoffMs > 0L) earliestKickoffMs + (135L * 60_000L) else 0L
     }
     val hasExpiredPick = earliestKickoffMs in 1L..nowMs
-    val minSelections = if (isParlay) 2 else 1
-    val minAllowedStake = systemGameConfig.minStakeKs.coerceAtLeast(100L)
-    val maxAllowedStake = systemGameConfig.maxStakeKs.coerceAtLeast(minAllowedStake)
+    val minSelections = if (isParlay) bettingConfig.minParlayLegs.coerceIn(2, 12) else 1
+    val maxSelections = if (isParlay) bettingConfig.maxParlayLegs.coerceIn(minSelections, 20) else 1
+    val minAllowedStake = if (isParlay) {
+        maxOf(systemGameConfig.minStakeKs, bettingConfig.minParlayStakeKs).coerceAtLeast(100L)
+    } else {
+        systemGameConfig.minStakeKs.coerceAtLeast(100L)
+    }
+    val maxAllowedStake = if (isParlay) {
+        minOf(systemGameConfig.maxStakeKs, bettingConfig.maxParlayStakeKs).coerceAtLeast(minAllowedStake)
+    } else {
+        systemGameConfig.maxStakeKs.coerceAtLeast(minAllowedStake)
+    }
+    val payoutWithinCap = !isParlay || bettingConfig.maxParlayPayoutKs <= 0L || potentialGross <= bettingConfig.maxParlayPayoutKs
     val canSubmit = !busy &&
         !isFootballPaused &&
         !hasExpiredPick &&
-        selectedPicks.size >= minSelections &&
+        selectedPicks.size in minSelections..maxSelections &&
         parsedStake in minAllowedStake..maxAllowedStake &&
+        payoutWithinCap &&
         parsedStake <= balanceKs
 
     val accentColor = if (isOneExpress) OneXBetRoyalBlue else BoardGreenAccent
@@ -513,7 +519,7 @@ fun ExpressOddsOrderScreen(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (showSearchBar || availableDates.size > 1) {
+                        if (showSearchBar) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -521,83 +527,42 @@ fun ExpressOddsOrderScreen(
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (showSearchBar) {
-                                    OutlinedTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        placeholder = { Text("အသင်း / လိဂ် ရှာရန်...") },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                        trailingIcon = {
-                                            if (searchQuery.isNotBlank()) {
-                                                IconButton(onClick = { searchQuery = "" }) {
-                                                    Icon(Icons.Default.Close, contentDescription = "Clear")
-                                                }
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("အသင်း / လိဂ် ရှာရန်...") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (searchQuery.isNotBlank()) {
+                                            IconButton(onClick = { searchQuery = "" }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear")
                                             }
-                                        },
-                                        singleLine = true,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedContainerColor = Color.White,
-                                            unfocusedContainerColor = Color.White,
-                                            focusedTextColor = InkDark,
-                                            unfocusedTextColor = InkDark
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(searchFocusRequester)
-                                            .testTag("express_${boardMode}_search_input")
+                                        }
+                                    },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White,
+                                        focusedTextColor = InkDark,
+                                        unfocusedTextColor = InkDark
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester)
+                                        .testTag("express_${boardMode}_search_input")
+                                )
+                                if (searchQuery.isNotBlank()) {
+                                    LeagueQuickSearchSuggestionsRow(
+                                        query = searchQuery,
+                                        leagueMatchCounts = leagueMatchCounts,
+                                        accentColor = accentColor,
+                                        onPickLeague = { pickedLeague ->
+                                            selectedLeaguesFilter = setOf(pickedLeague)
+                                            expandedLeagues[pickedLeague] = true
+                                            searchQuery = ""
+                                            showSearchBar = false
+                                        }
                                     )
-                                    if (searchQuery.isNotBlank()) {
-                                        LeagueQuickSearchSuggestionsRow(
-                                            query = searchQuery,
-                                            leagueMatchCounts = leagueMatchCounts,
-                                            accentColor = accentColor,
-                                            onPickLeague = { pickedLeague ->
-                                                selectedLeaguesFilter = setOf(pickedLeague)
-                                                expandedLeagues[pickedLeague] = true
-                                                if (selectedDateFilter.isNotBlank()) {
-                                                    val hasOnDate = openMatches.any {
-                                                        it.matchDate == selectedDateFilter &&
-                                                            FootballFeedService.canonicalLeagueName(it.league)
-                                                                .equals(pickedLeague, ignoreCase = true)
-                                                    }
-                                                    if (!hasOnDate && openMatches.any {
-                                                            FootballFeedService.canonicalLeagueName(it.league)
-                                                                .equals(pickedLeague, ignoreCase = true)
-                                                        }
-                                                    ) {
-                                                        selectedDateFilter = ""
-                                                    }
-                                                }
-                                                searchQuery = ""
-                                                showSearchBar = false
-                                            }
-                                        )
-                                    }
-                                }
-                                if (availableDates.isNotEmpty()) {
-                                    val todayIso = remember(timeBucket) { MyanmarTimeUtil.todayIsoDate() }
-                                    val tomorrowIso = remember(timeBucket) { MyanmarTimeUtil.formatMatchDateIso(nowMs + 86_400_000L) }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        item {
-                                            FilterChip(
-                                                selected = selectedDateFilter.isBlank(),
-                                                onClick = { selectedDateFilter = "" },
-                                                label = { Text("အားလုံး") }
-                                            )
-                                        }
-                                        items(availableDates) { dateIso ->
-                                            val label = when (dateIso) {
-                                                todayIso -> "ယနေ့ ($dateIso)"
-                                                tomorrowIso -> "မနက်ဖြန် ($dateIso)"
-                                                else -> dateIso
-                                            }
-                                            FilterChip(
-                                                selected = selectedDateFilter == dateIso,
-                                                onClick = { selectedDateFilter = dateIso },
-                                                label = { Text(label) }
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -757,8 +722,12 @@ fun ExpressOddsOrderScreen(
                                                     if (currentPick?.pickKey == pickKey) {
                                                         selectedPicks.remove(match.id)
                                                     } else {
-                                                        if (!isParlay) selectedPicks.clear()
-                                                        selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                        if (!isParlay) {
+                                                            selectedPicks.clear()
+                                                            selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                        } else if (selectedPicks.size < maxSelections) {
+                                                            selectedPicks[match.id] = MatchPick(match.id, label, odds, pickKey)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -768,6 +737,10 @@ fun ExpressOddsOrderScreen(
                                                     selectedPickKey = currentPick?.pickKey,
                                                     onShowInfo = { infoMatch = match },
                                                     nowMs = nowMs,
+                                                    onShowH2H = {
+                                                        h2hMatch = match
+                                                        onFetchH2H(match)
+                                                    },
                                                     onSelect = handleSelect
                                                 )
                                             } else {
@@ -776,6 +749,10 @@ fun ExpressOddsOrderScreen(
                                                     selectedPickKey = currentPick?.pickKey,
                                                     onShowInfo = { infoMatch = match },
                                                     nowMs = nowMs,
+                                                    onShowH2H = {
+                                                        h2hMatch = match
+                                                        onFetchH2H(match)
+                                                    },
                                                     onSelect = handleSelect
                                                 )
                                             }
@@ -813,6 +790,17 @@ fun ExpressOddsOrderScreen(
             match = m,
             boardSourceLabel = if (isOneExpress) "1xBET" else "555 Mix",
             onDismiss = { infoMatch = null }
+        )
+    }
+
+    h2hMatch?.let { m ->
+        H2HMatchAnalysisDialog(
+            match = m,
+            summaryState = h2hSummaryState,
+            onDismiss = {
+                h2hMatch = null
+                onClearH2H()
+            }
         )
     }
 }
@@ -868,6 +856,7 @@ fun AdminExpressBoardTab(
     onImportCsvText: (String, String) -> Unit = { _, _ -> },
     onOpenSheetTable: (() -> Unit)? = null,
     onSaveActiveMatchDateFilter: (String) -> Unit = {},
+    onSaveActiveMatchDates: (List<String>) -> Unit = {},
     onPushToWebhook: () -> Unit = {},
     onSaveNewMatchWithDate: ((
         league: String,
@@ -920,17 +909,18 @@ fun AdminExpressBoardTab(
         val currentToday = MyanmarTimeUtil.todayIsoDate()
         adminDateFilter = if (raw.isNotBlank() && raw < currentToday) "" else raw
     }
-    val validAllowedLeagues = remember(boardConfig.allowedLeagues) {
-        boardConfig.allowedLeagues
-            .filter { lg -> FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) } }
-            .map { it.trim().lowercase(java.util.Locale.US) }
-            .filter { it.isNotBlank() }
+    val isNoLeaguesSentinel = remember(boardConfig.allowedLeagues) {
+        FootballFeedService.hasNoLeaguesSentinel(boardConfig.allowedLeagues)
+    }
+    val validAllowedLeagues = remember(boardConfig.allowedLeagues, isNoLeaguesSentinel) {
+        if (isNoLeaguesSentinel) emptySet()
+        else FootballFeedService.resolveEffectiveAllowedLeagues(boardConfig.allowedLeagues)
+            .map { it.lowercase(java.util.Locale.US) }
             .toSet()
     }
-    val boardMatches = remember(matches, boardMode, validAllowedLeagues) {
+    val boardMatches = remember(matches, boardMode, boardConfig.allowedLeagues) {
         val rawBoard = matches.filter { it.boardSource == boardMode }
-        if (validAllowedLeagues.isEmpty()) rawBoard
-        else rawBoard.filter { m -> FootballFeedService.matchesAllowedLeague(m.league, validAllowedLeagues) }
+        FootballFeedService.filterMatchesForBoard(rawBoard, boardConfig.allowedLeagues)
     }
     val adminLeagueCounts = remember(boardMatches, adminDateFilter) {
         boardMatches
@@ -1314,17 +1304,16 @@ fun AdminExpressBoardTab(
                             }
                         }
                     }
-                    if (selectedAdminLeagues != null || validAllowedLeagues.isNotEmpty()) {
+                    if (selectedAdminLeagues != null || isNoLeaguesSentinel || validAllowedLeagues.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val activeNames = selectedAdminLeagues?.toList()
-                                ?: boardConfig.allowedLeagues.filter { lg ->
-                                    FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) }
-                                }
+                                ?: FootballFeedService.resolveEffectiveAllowedLeagues(boardConfig.allowedLeagues)
                             val labelText = when {
+                                selectedAdminLeagues == null && isNoLeaguesSentinel -> "လိဂ် 0 ခု (အားလုံးပိတ်ထား)"
                                 activeNames.isEmpty() -> "လိဂ် 0 ခု"
                                 activeNames.size == 1 -> "ရွေးထားသောလိဂ်: ${activeNames.first()}"
                                 else -> "ရွေးထားသောလိဂ် (${activeNames.size})"
@@ -1384,6 +1373,8 @@ fun AdminExpressBoardTab(
                         busy = busy,
                         accentColor = accent,
                         testTagPrefix = "${boardMode}_date",
+                        activeMatchDates = boardConfig.activeMatchDates,
+                        onToggleActiveMatchDates = onSaveActiveMatchDates,
                         onSelectDate = { adminDateFilter = it },
                         onPinDate = onSaveActiveMatchDateFilter
                     )
@@ -1520,23 +1511,62 @@ fun AdminExpressBoardTab(
                                     Spacer(Modifier.height(8.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        OutlinedButton(
-                                            onClick = { editingMatch = m },
-                                            modifier = Modifier.testTag("edit_express_match_${m.id}")
-                                        ) {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("ပြုပြင် / ရလဒ်ထည့်")
+                                        if (m.status != "finished") {
+                                            val isOpenMatch = m.status == "open"
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isOpenMatch) "ဖွင့်ထား" else "ပိတ်ထား",
+                                                    color = if (isOpenMatch) PitchEmeraldDark else AdminCrimson,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Switch(
+                                                    checked = isOpenMatch,
+                                                    enabled = !busy,
+                                                    onCheckedChange = { shouldOpen ->
+                                                        val nextSt = if (shouldOpen) "open" else "closed"
+                                                        if (onUpdateMatchDetailsWithDate != null) {
+                                                            onUpdateMatchDetailsWithDate(
+                                                                m.id, m.league, m.homeTeam, m.awayTeam, m.kickoffLabel,
+                                                                m.handicapLine, m.goalLine, m.bodyOdds, m.goalOdds,
+                                                                nextSt, m.homeScore, m.awayScore, null, null, null, m.matchDate
+                                                            )
+                                                        } else {
+                                                            onUpdateMatchDetails(
+                                                                m.id, m.league, m.homeTeam, m.awayTeam, m.kickoffLabel,
+                                                                m.handicapLine, m.goalLine, m.bodyOdds, m.goalOdds,
+                                                                nextSt, m.homeScore, m.awayScore, null, null, null
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("toggle_express_match_${m.id}")
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(Modifier.width(1.dp))
                                         }
-                                        Spacer(Modifier.width(6.dp))
-                                        IconButton(
-                                            onClick = { deleteConfirmMatch = m },
-                                            modifier = Modifier.testTag("delete_express_match_${m.id}")
-                                        ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete Match", tint = Color(0xFFB91C1C))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedButton(
+                                                onClick = { editingMatch = m },
+                                                modifier = Modifier.testTag("edit_express_match_${m.id}")
+                                            ) {
+                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("ပြုပြင် / ရလဒ်ထည့်")
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            IconButton(
+                                                onClick = { deleteConfirmMatch = m },
+                                                modifier = Modifier.testTag("delete_express_match_${m.id}")
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete Match", tint = Color(0xFFB91C1C))
+                                            }
                                         }
                                     }
                                 }

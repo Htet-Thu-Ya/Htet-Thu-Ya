@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,9 +29,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
@@ -54,12 +59,15 @@ import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -69,6 +77,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -97,6 +108,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.audio.VoiceNotePlaybackState
 import com.example.data.betting.SettlementCalculator
 import com.example.data.model.AdminInvite
 import com.example.data.model.AdminMember
@@ -120,6 +132,8 @@ import com.example.data.model.MiniGameControlConfig
 import com.example.data.model.MiniGameRound
 import com.example.data.model.OneXBetOddsSpec
 import com.example.data.model.PaymentAccount
+import com.example.data.model.ReferralConfig
+import com.example.data.model.ReferralRecord
 import com.example.data.model.SecurityConfig
 import com.example.data.model.SportMatch
 import com.example.data.model.SupportAgentProfile
@@ -129,6 +143,7 @@ import com.example.data.model.UserAccount
 import com.example.data.model.WalletConfig
 import com.example.data.model.WalletRequest
 import com.example.data.network.FootballFeedService
+import com.example.data.notifications.NotificationChannelSettings
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.AdminCalendarDateBar
 import com.example.ui.components.AdminLeagueHideBarSection
@@ -158,26 +173,38 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PearlCard
 import com.example.ui.theme.PitchEmeraldDark
 
-private enum class AdminTabKey {
-    ORDERS,
-    SETTLEMENT,
-    WALLET,
-    BOARD,
-    ONE_EXPRESS,
-    FIVE_FIVE_FIVE,
-    SHEET_TABLE,
-    LOTTERY_2D3D_ROOM,
-    MINI_GAMES,
-    CUSTOMERS,
-    CHAT,
-    SUB_ADMINS,
-    FINANCE,
-    MY_PROFILE,
-    BRANDING,
-    SYSTEM_SETTINGS,
-    SECURITY,
-    UPDATE_QUALITY,
-    AUDIT_LOGS
+private enum class AdminNavGroup(val label: String, val testTag: String) {
+    MAIN("ပင်မ", "admin_nav_main"),
+    BOARDS("ပွဲ&ထီ", "admin_nav_boards"),
+    WALLET("ငွေကြေး", "admin_nav_wallet"),
+    COMMS("ဆက်သွယ်", "admin_nav_comms"),
+    SYSTEM("စနစ်", "admin_nav_system")
+}
+
+private enum class AdminTabKey(val group: AdminNavGroup) {
+    OVERVIEW(AdminNavGroup.MAIN),
+    MY_PROFILE(AdminNavGroup.MAIN),
+    REFERRALS(AdminNavGroup.MAIN),
+    FOOTBALL_RISK(AdminNavGroup.MAIN),
+    BOARD(AdminNavGroup.BOARDS),
+    ONE_EXPRESS(AdminNavGroup.BOARDS),
+    FIVE_FIVE_FIVE(AdminNavGroup.BOARDS),
+    SHEET_TABLE(AdminNavGroup.BOARDS),
+    LOTTERY_2D3D_ROOM(AdminNavGroup.BOARDS),
+    MINI_GAMES(AdminNavGroup.BOARDS),
+    ORDERS(AdminNavGroup.WALLET),
+    WALLET(AdminNavGroup.WALLET),
+    SETTLEMENT(AdminNavGroup.WALLET),
+    FINANCE(AdminNavGroup.WALLET),
+    CHAT(AdminNavGroup.COMMS),
+    CUSTOMERS(AdminNavGroup.COMMS),
+    UPDATE_QUALITY(AdminNavGroup.COMMS),
+    SUB_ADMINS(AdminNavGroup.SYSTEM),
+    SYSTEM_SETTINGS(AdminNavGroup.SYSTEM),
+    BRANDING(AdminNavGroup.SYSTEM),
+    SECURITY(AdminNavGroup.SYSTEM),
+    NOTI_PREFS(AdminNavGroup.SYSTEM),
+    AUDIT_LOGS(AdminNavGroup.SYSTEM)
 }
 
 private fun maskEmailForSubAdmin(email: String): String {
@@ -220,10 +247,25 @@ fun AdminDashboardScreen(
     miniGameControlConfig: MiniGameControlConfig = MiniGameControlConfig(),
     live2DStatus: Live2DStatus? = null,
     lottery2D3DConfig: Lottery2D3DControlConfig = Lottery2D3DControlConfig(),
+    referralConfig: ReferralConfig = ReferralConfig(),
+    referralsState: UiState<List<ReferralRecord>> = UiState.Success(emptyList()),
+    notificationSettings: NotificationChannelSettings = NotificationChannelSettings(),
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
     currentPublicIp: String? = null,
     busy: Boolean,
     onSwitchToCustomer: () -> Unit,
     onRefreshAll: () -> Unit,
+    onUpdateNotificationSettings: ((NotificationChannelSettings) -> NotificationChannelSettings) -> Unit = {},
+    onSaveReferralConfig: (ReferralConfig) -> Unit = {},
+    onSaveBettingConfigFull: (Double, String, Boolean, Boolean, Int, Int, Long, Long, Long, Map<String, Double>, Boolean, Double) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onSaveActiveMatchDates: (List<String>) -> Unit = {},
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendAdminDirectVoiceNote: (String) -> Unit = {},
+    onStopAndSendGroupVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (String, String) -> Unit = { _, _ -> },
     onAcceptOrder: (String, String) -> Unit,
     onSettleWin: (BetOrder, String, Double?, Long?) -> Unit,
     onSettleLoss: (BetOrder, String) -> Unit,
@@ -233,9 +275,9 @@ fun AdminDashboardScreen(
     onClearFinishedMatches: (List<String>) -> Unit = {},
     onToggleHideOrder: (BetOrder) -> Unit = {},
     onEditOrder: (String, List<String>, String, Long, Double, Long, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
-    onProcessWalletRequest: (WalletRequest, Boolean, String) -> Unit,
+    onProcessWalletRequest: (WalletRequest, Boolean, String, String, String) -> Unit,
     onDeleteWalletRequest: (String) -> Unit,
-    onEditWalletRequest: (String, Long, Long, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onEditWalletRequest: (String, Long, Long, String, String, String, String, Boolean, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onClearProcessedWalletRequests: (List<String>) -> Unit,
     onEditTransaction: (String, String, Long, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     onDeleteTransaction: (String) -> Unit = {},
@@ -251,7 +293,7 @@ fun AdminDashboardScreen(
     onSaveSupportAgentProfile: (SupportAgentProfile) -> Unit = {},
     onRefreshPublicIp: () -> Unit = {},
     onTriggerGlobalForceLogout: () -> Unit = {},
-    onSavePaymentAccount: (id: String?, providerName: String, accountName: String, accountNumber: String, note: String, active: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onSavePaymentAccount: (id: String?, providerName: String, accountName: String, accountNumber: String, note: String, active: Boolean, ownerAdminId: String, ownerAdminName: String) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onDeletePaymentAccount: (String) -> Unit = {},
     onAutoSettleNow: () -> Unit,
     onAutoSettleCustomer: (String, String) -> Unit,
@@ -316,14 +358,13 @@ fun AdminDashboardScreen(
 ) {
     val visibleTabs = remember(isOwnerAdmin, permissions) {
         buildList {
-            if (isOwnerAdmin || permissions.canManageOrders) {
-                add(AdminTabKey.ORDERS)
+            add(AdminTabKey.OVERVIEW)
+            add(AdminTabKey.MY_PROFILE)
+            if (isOwnerAdmin || permissions.canEditGameConfig) {
+                add(AdminTabKey.REFERRALS)
             }
-            if (isOwnerAdmin) {
-                add(AdminTabKey.SETTLEMENT)
-            }
-            if (isOwnerAdmin || permissions.canApproveWallet || permissions.canEditWalletRates) {
-                add(AdminTabKey.WALLET)
+            if (isOwnerAdmin || permissions.canManageOrders || permissions.canEditGameConfig) {
+                add(AdminTabKey.FOOTBALL_RISK)
             }
             if (isOwnerAdmin || permissions.canManageBoard) {
                 add(AdminTabKey.BOARD)
@@ -339,27 +380,38 @@ fun AdminDashboardScreen(
             if (isOwnerAdmin) {
                 add(AdminTabKey.MINI_GAMES)
             }
-            if (isOwnerAdmin || permissions.canViewUsers) {
-                add(AdminTabKey.CUSTOMERS)
+            if (isOwnerAdmin || permissions.canManageOrders) {
+                add(AdminTabKey.ORDERS)
+            }
+            if (isOwnerAdmin || permissions.canApproveWallet || permissions.canEditWalletRates) {
+                add(AdminTabKey.WALLET)
+            }
+            if (isOwnerAdmin) {
+                add(AdminTabKey.SETTLEMENT)
+                add(AdminTabKey.FINANCE)
             }
             if (isOwnerAdmin || permissions.canChat) {
                 add(AdminTabKey.CHAT)
             }
-            if (isOwnerAdmin) {
-                add(AdminTabKey.SUB_ADMINS)
-                add(AdminTabKey.FINANCE)
-            }
-            add(AdminTabKey.MY_PROFILE)
-            if (isOwnerAdmin) {
-                add(AdminTabKey.BRANDING)
-                add(AdminTabKey.SYSTEM_SETTINGS)
-                add(AdminTabKey.SECURITY)
+            if (isOwnerAdmin || permissions.canViewUsers) {
+                add(AdminTabKey.CUSTOMERS)
             }
             if (isOwnerAdmin || permissions.canEditGameConfig) {
                 add(AdminTabKey.UPDATE_QUALITY)
             }
+            if (isOwnerAdmin) {
+                add(AdminTabKey.SUB_ADMINS)
+                add(AdminTabKey.SYSTEM_SETTINGS)
+                add(AdminTabKey.BRANDING)
+                add(AdminTabKey.SECURITY)
+            }
+            add(AdminTabKey.NOTI_PREFS)
             add(AdminTabKey.AUDIT_LOGS)
         }
+    }
+
+    val visibleGroups = remember(visibleTabs) {
+        AdminNavGroup.entries.filter { grp -> visibleTabs.any { it.group == grp } }
     }
 
     var didAutoRouteSubAdmin by remember(currentUserId, isOwnerAdmin) { mutableStateOf(false) }
@@ -368,7 +420,7 @@ fun AdminDashboardScreen(
             if (!isOwnerAdmin && permissions.canManageBoardSheet && visibleTabs.contains(AdminTabKey.SHEET_TABLE)) {
                 AdminTabKey.SHEET_TABLE
             } else {
-                visibleTabs.firstOrNull() ?: AdminTabKey.AUDIT_LOGS
+                visibleTabs.firstOrNull() ?: AdminTabKey.OVERVIEW
             }
         )
     }
@@ -377,11 +429,20 @@ fun AdminDashboardScreen(
             activeTabKey = AdminTabKey.SHEET_TABLE
             didAutoRouteSubAdmin = true
         } else if (!visibleTabs.contains(activeTabKey)) {
-            activeTabKey = visibleTabs.firstOrNull() ?: AdminTabKey.AUDIT_LOGS
+            activeTabKey = visibleTabs.firstOrNull() ?: AdminTabKey.OVERVIEW
         }
     }
-    val selectedTabIndex = visibleTabs.indexOf(activeTabKey).coerceAtLeast(0)
+    val activeNavGroup = activeTabKey.group
+    val groupTabs = remember(visibleTabs, activeNavGroup) {
+        visibleTabs.filter { it.group == activeNavGroup }
+    }
+    val selectedTabIndex = groupTabs.indexOf(activeTabKey).coerceAtLeast(0)
     val maskCustomerPii = !isOwnerAdmin && securityConfig.maskCustomerPiiForSubAdmins
+    val defaultGroup = visibleGroups.firstOrNull() ?: AdminNavGroup.MAIN
+
+    BackHandler(enabled = activeNavGroup != defaultGroup) {
+        activeTabKey = visibleTabs.firstOrNull { it.group == defaultGroup } ?: AdminTabKey.OVERVIEW
+    }
 
     var chatCustomerUid by remember { mutableStateOf<String?>(null) }
     var inspectingUserId by remember { mutableStateOf<String?>(null) }
@@ -402,6 +463,7 @@ fun AdminDashboardScreen(
     val auditLogs = (auditLogsState as? UiState.Success)?.data ?: emptyList()
     val miniGameRounds = (allMiniGameRoundsState as? UiState.Success)?.data ?: emptyList()
     val allTransactions = (allTransactionsState as? UiState.Success)?.data ?: emptyList()
+    val referrals = (referralsState as? UiState.Success)?.data ?: emptyList()
     val usersById = remember(users) { users.associateBy { it.userId } }
     val adminsById = remember(admins) { admins.associateBy { it.userId } }
     val matchesById = remember(matches) { matches.associateBy { it.id } }
@@ -497,50 +559,116 @@ fun AdminDashboardScreen(
                     }
                 }
             }
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = DeepPitchSurface,
+                contentColor = ChampionshipGold,
+                modifier = Modifier.navigationBarsPadding()
+            ) {
+                visibleGroups.forEach { group ->
+                    val selected = activeNavGroup == group
+                    val icon = when (group) {
+                        AdminNavGroup.MAIN -> Icons.Default.Dashboard
+                        AdminNavGroup.BOARDS -> Icons.Default.SportsSoccer
+                        AdminNavGroup.WALLET -> Icons.Default.AccountBalanceWallet
+                        AdminNavGroup.COMMS -> Icons.Default.Forum
+                        AdminNavGroup.SYSTEM -> Icons.Default.Settings
+                    }
+                    val badgeCount = when (group) {
+                        AdminNavGroup.WALLET -> pendingOrderCount + pendingWalletCount
+                        else -> 0
+                    }
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            if (activeNavGroup != group) {
+                                activeTabKey = visibleTabs.firstOrNull { it.group == group } ?: activeTabKey
+                            }
+                        },
+                        icon = {
+                            if (badgeCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(containerColor = AdminCrimson, contentColor = Color.White) {
+                                            Text("$badgeCount")
+                                        }
+                                    }
+                                ) {
+                                    Icon(icon, contentDescription = group.label)
+                                }
+                            } else {
+                                Icon(icon, contentDescription = group.label)
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = group.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = InkDark,
+                            selectedTextColor = ChampionshipGold,
+                            indicatorColor = ChampionshipGold,
+                            unselectedIconColor = Color(0xFF94A3B8),
+                            unselectedTextColor = Color(0xFF94A3B8)
+                        ),
+                        modifier = Modifier.testTag(group.testTag)
+                    )
+                }
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .navigationBarsPadding()
                 .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ScrollableTabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = DeepPitchSurface,
-                contentColor = ChampionshipGold,
-                edgePadding = 12.dp
-            ) {
-                visibleTabs.forEach { tabKey ->
-                    val (label, tag) = when (tabKey) {
-                        AdminTabKey.ORDERS -> "အော်ဒါ ($pendingOrderCount)" to "admin_tab_orders"
-                        AdminTabKey.SETTLEMENT -> "ရှင်းလင်းရေး/စာရင်းချုပ်" to "admin_tab_settlement"
-                        AdminTabKey.WALLET -> "ငွေသွင်း/ထုတ် ($pendingWalletCount)" to "admin_tab_wallet"
-                        AdminTabKey.BOARD -> "ပွဲစဉ် / ထီ" to "admin_tab_board"
-                        AdminTabKey.ONE_EXPRESS -> "1xBET ကြေး" to "admin_tab_one_express"
-                        AdminTabKey.FIVE_FIVE_FIVE -> "555 Mix ကြေး" to "admin_tab_five_five_five"
-                        AdminTabKey.SHEET_TABLE -> "Sheet ဇယား (A–P)" to "admin_tab_sheet_table"
-                        AdminTabKey.LOTTERY_2D3D_ROOM -> "2D/3D ထိန်းချုပ်ခန်း" to "admin_tab_2d3d_room"
-                        AdminTabKey.MINI_GAMES -> "ဂိမ်းခန်းထိန်းချုပ်" to "admin_tab_mini_games"
-                        AdminTabKey.CUSTOMERS -> "Customer (${users.size})" to "admin_tab_customers"
-                        AdminTabKey.FINANCE -> "ဘဏ္ဍာရေး/Bank" to "admin_tab_finance"
-                        AdminTabKey.SUB_ADMINS -> "Second Admin" to "admin_tab_sub_admins"
-                        AdminTabKey.MY_PROFILE -> "မိမိ Profile/Bank" to "admin_tab_my_profile"
-                        AdminTabKey.BRANDING -> "Logo / App Brand" to "admin_tab_branding"
-                        AdminTabKey.SYSTEM_SETTINGS -> "ဂိမ်း/စနစ်" to "admin_tab_system_settings"
-                        AdminTabKey.SECURITY -> "လုံခြုံရေး" to "admin_tab_security"
-                        AdminTabKey.AUDIT_LOGS -> "Audit Log (${auditLogs.size})" to "admin_tab_audit_logs"
-                        AdminTabKey.CHAT -> "Chat (${directMsgs.size + groupMsgs.size})" to "admin_tab_chat"
-                        AdminTabKey.UPDATE_QUALITY -> "Update / အဆင့် (${reviews.size})" to "admin_tab_update_quality"
+            if (groupTabs.size > 1) {
+                ScrollableTabRow(
+                    selectedTabIndex = selectedTabIndex,
+                    containerColor = DeepPitchSurface,
+                    contentColor = ChampionshipGold,
+                    edgePadding = 12.dp
+                ) {
+                    groupTabs.forEach { tabKey ->
+                        val (label, tag) = when (tabKey) {
+                            AdminTabKey.OVERVIEW -> "ခြုံငုံကြည့်" to "admin_tab_overview"
+                            AdminTabKey.REFERRALS -> "Referral (${referrals.size})" to "admin_tab_referrals"
+                            AdminTabKey.FOOTBALL_RISK -> "Risk & မောင်း" to "admin_tab_football_risk"
+                            AdminTabKey.ORDERS -> "အော်ဒါ ($pendingOrderCount)" to "admin_tab_orders"
+                            AdminTabKey.SETTLEMENT -> "ရှင်းလင်းရေး/စာရင်းချုပ်" to "admin_tab_settlement"
+                            AdminTabKey.WALLET -> "ငွေသွင်း/ထုတ် ($pendingWalletCount)" to "admin_tab_wallet"
+                            AdminTabKey.BOARD -> "ပွဲစဉ် / ထီ" to "admin_tab_board"
+                            AdminTabKey.ONE_EXPRESS -> "1xBET ကြေး" to "admin_tab_one_express"
+                            AdminTabKey.FIVE_FIVE_FIVE -> "555 Mix ကြေး" to "admin_tab_five_five_five"
+                            AdminTabKey.SHEET_TABLE -> "Sheet ဇယား (A–P)" to "admin_tab_sheet_table"
+                            AdminTabKey.LOTTERY_2D3D_ROOM -> "2D/3D မနက်/ည" to "admin_tab_2d3d_room"
+                            AdminTabKey.MINI_GAMES -> "ဂိမ်းခန်းထိန်းချုပ်" to "admin_tab_mini_games"
+                            AdminTabKey.CUSTOMERS -> "Customer (${users.size})" to "admin_tab_customers"
+                            AdminTabKey.FINANCE -> "ဘဏ္ဍာရေး/Bank" to "admin_tab_finance"
+                            AdminTabKey.SUB_ADMINS -> "Second Admin" to "admin_tab_sub_admins"
+                            AdminTabKey.MY_PROFILE -> "မိမိ Profile/Bank" to "admin_tab_my_profile"
+                            AdminTabKey.BRANDING -> "Logo / App Brand" to "admin_tab_branding"
+                            AdminTabKey.SYSTEM_SETTINGS -> "ဂိမ်း/စနစ်" to "admin_tab_system_settings"
+                            AdminTabKey.SECURITY -> "လုံခြုံရေး" to "admin_tab_security"
+                            AdminTabKey.NOTI_PREFS -> "Noti / အသံ" to "admin_tab_noti_prefs"
+                            AdminTabKey.AUDIT_LOGS -> "Audit Log (${auditLogs.size})" to "admin_tab_audit_logs"
+                            AdminTabKey.CHAT -> "Chat (${directMsgs.size + groupMsgs.size})" to "admin_tab_chat"
+                            AdminTabKey.UPDATE_QUALITY -> "Update / အဆင့် (${reviews.size})" to "admin_tab_update_quality"
+                        }
+                        Tab(
+                            selected = activeTabKey == tabKey,
+                            onClick = { activeTabKey = tabKey },
+                            text = { Text(label, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag(tag)
+                        )
                     }
-                    Tab(
-                        selected = activeTabKey == tabKey,
-                        onClick = { activeTabKey = tabKey },
-                        text = { Text(label) },
-                        modifier = Modifier.testTag(tag)
-                    )
                 }
             }
 
@@ -549,6 +677,50 @@ fun AdminDashboardScreen(
                 contentAlignment = Alignment.TopCenter
             ) {
                 when (activeTabKey) {
+                    AdminTabKey.OVERVIEW -> AdminDashboardOverviewTab(
+                        orders = orders,
+                        walletRequests = walletReqs,
+                        users = users,
+                        admins = admins,
+                        bettingConfig = bettingConfig,
+                        isOwnerAdmin = isOwnerAdmin,
+                        busy = busy,
+                        onToggleAutoAcceptOrders = onToggleAutoAcceptOrders,
+                        onAutoSettleAll = onAutoSettleNow,
+                        onJumpToOrders = {
+                            if (visibleTabs.contains(AdminTabKey.ORDERS)) activeTabKey = AdminTabKey.ORDERS
+                        },
+                        onJumpToWallet = {
+                            if (visibleTabs.contains(AdminTabKey.WALLET)) activeTabKey = AdminTabKey.WALLET
+                        },
+                        onJumpToBoards = {
+                            when {
+                                visibleTabs.contains(AdminTabKey.BOARD) -> activeTabKey = AdminTabKey.BOARD
+                                visibleTabs.contains(AdminTabKey.SHEET_TABLE) -> activeTabKey = AdminTabKey.SHEET_TABLE
+                            }
+                        },
+                        onJumpToLottery = {
+                            if (visibleTabs.contains(AdminTabKey.LOTTERY_2D3D_ROOM)) {
+                                activeTabKey = AdminTabKey.LOTTERY_2D3D_ROOM
+                            }
+                        },
+                        onJumpToChat = {
+                            if (visibleTabs.contains(AdminTabKey.CHAT)) activeTabKey = AdminTabKey.CHAT
+                        }
+                    )
+                    AdminTabKey.REFERRALS -> AdminReferralControlTab(
+                        referralConfig = referralConfig,
+                        referrals = referrals,
+                        busy = busy,
+                        onSaveReferralConfig = onSaveReferralConfig
+                    )
+                    AdminTabKey.FOOTBALL_RISK -> AdminFootballRiskTab(
+                        orders = orders,
+                        matches = matches,
+                        bettingConfig = bettingConfig,
+                        busy = busy,
+                        onSaveBettingConfigFull = onSaveBettingConfigFull
+                    )
                     AdminTabKey.ORDERS -> AdminOrdersTab(
                         orders = orders,
                         matches = matches,
@@ -607,6 +779,7 @@ fun AdminDashboardScreen(
                         systemGameConfig = systemGameConfig,
                         isOwnerAdmin = isOwnerAdmin,
                         adminMember = adminMember,
+                        admins = admins,
                         maskCustomerPii = maskCustomerPii,
                         canApproveWallet = isOwnerAdmin || permissions.canApproveWallet,
                         canEditWalletRates = isOwnerAdmin || permissions.canEditWalletRates,
@@ -638,6 +811,7 @@ fun AdminDashboardScreen(
                         onSyncMatchesFromSheet = onSyncMatchesFromSheet,
                         onImportCsvText = onImportCsvText,
                         onSaveActiveMatchDateFilter = onSaveActiveMatchDateFilter,
+                        onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
                         onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
@@ -666,6 +840,7 @@ fun AdminDashboardScreen(
                             }
                         },
                         onSaveActiveMatchDateFilter = onSaveActiveMatchDateFilter,
+                        onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
                         onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
@@ -694,6 +869,7 @@ fun AdminDashboardScreen(
                             }
                         },
                         onSaveActiveMatchDateFilter = onSaveActiveMatchDateFilter,
+                        onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
                         onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
@@ -713,10 +889,15 @@ fun AdminDashboardScreen(
                         onSaveNewMatch = onSaveNewMatch,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate
                     )
-                    AdminTabKey.LOTTERY_2D3D_ROOM -> Admin2D3DControlRoomTab(
+                    AdminTabKey.LOTTERY_2D3D_ROOM -> AdminLotteryMorningEveningTab(
+                        orders = orders,
                         config = lottery2D3DConfig,
                         live2DStatus = live2DStatus,
                         busy = busy,
+                        onAcceptOrder = onAcceptOrder,
+                        onRequestSettleWin = { order -> settlingWinOrder = order },
+                        onSettleLoss = onSettleLoss,
+                        onRejectOrder = onRejectOrder,
                         onSyncFromApiNow = onSync2D3DFromApiNow,
                         onSaveConfig = onSaveLottery2D3DConfig,
                         onTriggerManualNoti = onTriggerManual2D3DNotification,
@@ -767,6 +948,7 @@ fun AdminDashboardScreen(
                         walletRequests = walletReqs,
                         transactions = allTransactions,
                         paymentAccounts = paymentAccounts,
+                        admins = admins,
                         isOwnerAdmin = isOwnerAdmin,
                         busy = busy,
                         onSavePaymentAccount = onSavePaymentAccount,
@@ -827,6 +1009,19 @@ fun AdminDashboardScreen(
                         onSaveSecurityConfig = onSaveSecurityConfig,
                         onTriggerGlobalForceLogout = onTriggerGlobalForceLogout
                     )
+                    AdminTabKey.NOTI_PREFS -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NotificationChannelPreferencesCard(
+                            settings = notificationSettings,
+                            onUpdate = onUpdateNotificationSettings
+                        )
+                    }
                     AdminTabKey.AUDIT_LOGS -> AdminAuditLogsTab(
                         logs = auditLogs,
                         currentUserId = currentUserId,
@@ -842,6 +1037,14 @@ fun AdminDashboardScreen(
                         groupMessages = groupMsgs,
                         initialCustomerUid = chatCustomerUid,
                         onClearInitialCustomer = { chatCustomerUid = null },
+                        isRecordingVoiceNote = isRecordingVoiceNote,
+                        voiceNoteRecordingSec = voiceNoteRecordingSec,
+                        voiceNotePlayback = voiceNotePlayback,
+                        onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                        onStopAndSendAdminDirectVoiceNote = onStopAndSendAdminDirectVoiceNote,
+                        onStopAndSendGroupVoiceNote = onStopAndSendGroupVoiceNote,
+                        onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                        onToggleAudioPlayback = onToggleAudioPlayback,
                         onSendAdminDirectMessage = onSendAdminDirectMessage,
                         onDeleteDirectMessage = onDeleteDirectMessage,
                         onSendGroupMessage = onSendGroupMessage,
@@ -900,7 +1103,9 @@ fun AdminDashboardScreen(
             onSettleLoss = { onSettleLoss(it, "စာရင်းပိတ်ပြီး") },
             onRejectOrder = { onRejectOrder(it, "ပယ်ဖျက်ပြီး - ငွေပြန်အမ်းပြီး") },
             onDeleteOrder = onDeleteOrder,
-            onProcessWalletRequest = onProcessWalletRequest,
+            onProcessWalletRequest = { req, approve, note ->
+                onProcessWalletRequest(req, approve, note, req.targetAdminId, req.targetAdminName)
+            },
             onDeleteWalletRequest = onDeleteWalletRequest,
             onOpenChat = {
                 inspectingUserId = null
@@ -912,10 +1117,6 @@ fun AdminDashboardScreen(
             onStartVoiceCall = {
                 inspectingUserId = null
                 onCallCustomer(uid, inspectedUser.displayName.ifBlank { "Member" }, "voice")
-            },
-            onStartVideoCall = {
-                inspectingUserId = null
-                onCallCustomer(uid, inspectedUser.displayName.ifBlank { "Member" }, "video")
             }
         )
     }
@@ -1602,12 +1803,13 @@ private fun AdminWalletRequestsTab(
     systemGameConfig: SystemGameConfig,
     isOwnerAdmin: Boolean,
     adminMember: AdminMember? = null,
+    admins: List<AdminMember> = emptyList(),
     maskCustomerPii: Boolean = false,
     canApproveWallet: Boolean,
     canEditWalletRates: Boolean,
     busy: Boolean,
-    onProcess: (WalletRequest, Boolean, String) -> Unit,
-    onEditRequest: (String, Long, Long, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onProcess: (WalletRequest, Boolean, String, String, String) -> Unit,
+    onEditRequest: (String, Long, Long, String, String, String, String, Boolean, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onDeleteRequest: (String) -> Unit,
     onClearProcessed: (List<String>) -> Unit,
     onSaveWalletConfig: (Double, String, Double, String) -> Unit
@@ -1618,6 +1820,10 @@ private fun AdminWalletRequestsTab(
     var showClearAllConfirm by remember { mutableStateOf(false) }
     var showWalletConfig by remember { mutableStateOf(false) }
     var showRequestsList by remember { mutableStateOf(true) }
+    val secondAdmins = remember(admins) {
+        admins.filter { it.role != "owner" && it.isActiveMember() }
+    }
+    val selectedTargetByReq = remember { mutableStateMapOf<String, Pair<String, String>>() }
 
     var depositPctText by remember { mutableStateOf(walletConfig.depositPercent.toString()) }
     var depositMode by remember { mutableStateOf(walletConfig.depositMode) }
@@ -1685,6 +1891,44 @@ private fun AdminWalletRequestsTab(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+                }
+            }
+        } else if (isOwnerAdmin && secondAdmins.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DeepPitchElevated),
+                    border = BorderStroke(1.dp, ChampionshipGold.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_second_admin_floats_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Second Admin Float လက်ကျန်များ",
+                            color = ChampionshipGold,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        secondAdmins.forEach { sec ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = sec.displayName.ifBlank { "Second Admin" },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${formatKs(sec.walletBalanceKs)} (သွင်း:${formatKs(sec.totalTopupsGivenKs)} / ထုတ်:${formatKs(sec.totalWithdrawalsTakenKs)})",
+                                    color = Color(0xFF6EE7B7),
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         }
                     }
                 }
@@ -1926,6 +2170,14 @@ private fun AdminWalletRequestsTab(
                             )
                         }
                         Text("Ref: ${req.referenceNote}", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                        if (req.targetAdminName.isNotBlank()) {
+                            Text(
+                                text = "တာဝန်ခံ Admin: ${req.targetAdminName}",
+                                color = Color(0xFF0369A1),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         Text(formatTimestamp(req.createdAt), color = InkMuted, style = MaterialTheme.typography.labelMedium)
                         if (req.receiptImageBase64.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -1964,10 +2216,38 @@ private fun AdminWalletRequestsTab(
                             req.status == "pending" || (isOwnerAdmin && req.status == "awaiting_main_approval")
                         )
                         if (canActOnReq) {
+                            val chosenTarget = selectedTargetByReq[req.id] ?: (req.targetAdminId to req.targetAdminName)
+                            if (isOwnerAdmin && secondAdmins.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "စာရင်းချိန်ညှိမည့် Admin:",
+                                    color = InkMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = chosenTarget.first.isBlank(),
+                                        onClick = { selectedTargetByReq[req.id] = "" to "" },
+                                        label = { Text("Main Admin") }
+                                    )
+                                    secondAdmins.forEach { sec ->
+                                        val secName = sec.displayName.ifBlank { "Second Admin" }
+                                        FilterChip(
+                                            selected = chosenTarget.first == sec.userId,
+                                            onClick = { selectedTargetByReq[req.id] = sec.userId to secName },
+                                            label = { Text("$secName (${formatKs(sec.walletBalanceKs)})") }
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { onProcess(req, true, "အတည်ပြုပြီး") },
+                                    onClick = { onProcess(req, true, "အတည်ပြုပြီး", chosenTarget.first, chosenTarget.second) },
                                     enabled = !busy,
                                     colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark),
                                     modifier = Modifier.weight(1f)
@@ -1977,7 +2257,7 @@ private fun AdminWalletRequestsTab(
                                     Text(if (req.status == "awaiting_main_approval") "Main Admin အတည်ပြု" else "အတည်ပြု")
                                 }
                                 OutlinedButton(
-                                    onClick = { onProcess(req, false, "ပယ်ဖျက်ပြီး") },
+                                    onClick = { onProcess(req, false, "ပယ်ဖျက်ပြီး", chosenTarget.first, chosenTarget.second) },
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -1997,11 +2277,13 @@ private fun AdminWalletRequestsTab(
     editingRequest?.let { req ->
         EditWalletRequestDialog(
             req = req,
+            admins = admins,
+            isOwnerAdmin = isOwnerAdmin,
             onDismiss = { editingRequest = null },
-            onSave = { amt, net, ch, ref, st, note, hid, receiptB64 ->
+            onSave = { amt, net, ch, ref, st, note, hid, receiptB64, tAdminId, tAdminName ->
                 val id = req.id
                 editingRequest = null
-                onEditRequest(id, amt, net, ch, ref, st, note, hid, receiptB64)
+                onEditRequest(id, amt, net, ch, ref, st, note, hid, receiptB64, tAdminId, tAdminName)
             }
         )
     }
@@ -2062,22 +2344,24 @@ private fun AdminBoardTab(
     onSyncMatchesFromSheet: (String, String) -> Unit = { _, _ -> },
     onImportCsvText: (String, String) -> Unit = { _, _ -> },
     onSaveActiveMatchDateFilter: (String) -> Unit = {},
+    onSaveActiveMatchDates: (List<String>) -> Unit = {},
     onPushToWebhook: () -> Unit = {},
     onSaveNewMatchWithDate: ((String, String, String, String, String, String, Double, Double, String, String, String, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null,
     onUpdateMatchDetailsWithDate: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val validAllowedLeagues = remember(boardConfig.allowedLeagues) {
-        boardConfig.allowedLeagues
-            .filter { lg -> FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) } }
-            .map { it.trim().lowercase(java.util.Locale.US) }
-            .filter { it.isNotBlank() }
+    val isNoLeaguesSentinel = remember(boardConfig.allowedLeagues) {
+        FootballFeedService.hasNoLeaguesSentinel(boardConfig.allowedLeagues)
+    }
+    val validAllowedLeagues = remember(boardConfig.allowedLeagues, isNoLeaguesSentinel) {
+        if (isNoLeaguesSentinel) emptySet()
+        else FootballFeedService.resolveEffectiveAllowedLeagues(boardConfig.allowedLeagues)
+            .map { it.lowercase(java.util.Locale.US) }
             .toSet()
     }
-    val standardMatches = remember(matches, validAllowedLeagues) {
+    val standardMatches = remember(matches, boardConfig.allowedLeagues) {
         val raw = matches.filter { it.boardSource.isBlank() || it.boardSource == "standard" }
-        if (validAllowedLeagues.isEmpty()) raw
-        else raw.filter { m -> FootballFeedService.matchesAllowedLeague(m.league, validAllowedLeagues) }
+        FootballFeedService.filterMatchesForBoard(raw, boardConfig.allowedLeagues)
     }
     var adminSearchQuery by remember { mutableStateOf("") }
     var selectedAdminLeagues by remember { mutableStateOf<Set<String>?>(null) }
@@ -2438,17 +2722,16 @@ private fun AdminBoardTab(
                             }
                         }
                     }
-                    if (selectedAdminLeagues != null || validAllowedLeagues.isNotEmpty()) {
+                    if (selectedAdminLeagues != null || isNoLeaguesSentinel || validAllowedLeagues.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val activeNames = selectedAdminLeagues?.toList()
-                                ?: boardConfig.allowedLeagues.filter { lg ->
-                                    FootballFeedService.DEFAULT_LEAGUE_OPTIONS.any { it.equals(lg, ignoreCase = true) }
-                                }
+                                ?: FootballFeedService.resolveEffectiveAllowedLeagues(boardConfig.allowedLeagues)
                             val labelText = when {
+                                selectedAdminLeagues == null && isNoLeaguesSentinel -> "လိဂ် 0 ခု (အားလုံးပိတ်ထား)"
                                 activeNames.isEmpty() -> "လိဂ် 0 ခု"
                                 activeNames.size == 1 -> "ရွေးထားသောလိဂ်: ${activeNames.first()}"
                                 else -> "ရွေးထားသောလိဂ် (${activeNames.size})"
@@ -2508,6 +2791,8 @@ private fun AdminBoardTab(
                         busy = busy,
                         accentColor = ChampionshipGold,
                         testTagPrefix = "standard_date",
+                        activeMatchDates = boardConfig.activeMatchDates,
+                        onToggleActiveMatchDates = onSaveActiveMatchDates,
                         onSelectDate = { adminDateFilter = it },
                         onPinDate = onSaveActiveMatchDateFilter
                     )
@@ -2627,6 +2912,32 @@ private fun AdminBoardTab(
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (match.status != "finished") {
+                                        val isOpenMatch = match.status == "open"
+                                        Switch(
+                                            checked = isOpenMatch,
+                                            enabled = !busy,
+                                            onCheckedChange = { shouldOpen ->
+                                                val nextSt = if (shouldOpen) "open" else "closed"
+                                                if (onUpdateMatchDetailsWithDate != null) {
+                                                    onUpdateMatchDetailsWithDate(
+                                                        match.id, match.league, match.homeTeam, match.awayTeam,
+                                                        match.kickoffLabel, match.handicapLine, match.goalLine,
+                                                        match.bodyOdds, match.goalOdds, nextSt,
+                                                        match.homeScore, match.awayScore, null, null, null, match.matchDate
+                                                    )
+                                                } else {
+                                                    onUpdateMatchDetails(
+                                                        match.id, match.league, match.homeTeam, match.awayTeam,
+                                                        match.kickoffLabel, match.handicapLine, match.goalLine,
+                                                        match.bodyOdds, match.goalOdds, nextSt,
+                                                        match.homeScore, match.awayScore, null, null, null
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("toggle_match_${match.id}")
+                                        )
+                                    }
                                     Column(horizontalAlignment = Alignment.End) {
                                         StatusBadge(match.status)
                                         if (match.status == "finished" || match.liveClock.isNotBlank()) {
@@ -2945,7 +3256,12 @@ private fun AdminCustomersTab(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        OnlineStatusDot(isOnline = user.isOnline, lastSeenTs = user.lastSeenAt)
+                                        OnlineStatusDot(
+                                            isOnline = user.isOnline,
+                                            lastSeenTs = user.lastSeenAt,
+                                            activityStatus = user.activityStatus,
+                                            activityLabel = user.currentActivityLabel
+                                        )
                                         if (isSecondAdminUser) {
                                             Surface(color = Color(0xFF0284C7), shape = RoundedCornerShape(4.dp)) {
                                                 Text(
@@ -3170,34 +3486,18 @@ private fun AdminCustomersTab(
                                 }
                             }
                             if (canChat) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                OutlinedButton(
+                                    onClick = {
+                                        onCallCustomer(user.userId, user.displayName.ifBlank { "Member" }, "voice")
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("customer_voice_call_${user.userId}")
                                 ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onCallCustomer(user.userId, user.displayName.ifBlank { "Member" }, "voice")
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("customer_voice_call_${user.userId}")
-                                    ) {
-                                        Icon(Icons.Default.Call, contentDescription = null, tint = PitchEmeraldDark, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Voice Call", color = PitchEmeraldDark, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            onCallCustomer(user.userId, user.displayName.ifBlank { "Member" }, "video")
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("customer_video_call_${user.userId}")
-                                    ) {
-                                        Icon(Icons.Default.Videocam, contentDescription = null, tint = Color(0xFF0369A1), modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Video Call", color = Color(0xFF0369A1), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
+                                    Icon(Icons.Default.Call, contentDescription = null, tint = PitchEmeraldDark, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Voice Call ခေါ်ဆိုမည်", color = PitchEmeraldDark, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

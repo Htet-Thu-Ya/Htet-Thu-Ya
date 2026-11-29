@@ -6,6 +6,7 @@ import com.example.data.model.GitHubReleaseInfo
 import com.example.data.model.Live2DStatus
 import com.example.data.model.LiveFootballFixture
 import com.example.data.model.Lottery2DDayRecord
+import com.example.data.model.SportMatch
 import com.example.data.util.MyanmarTimeUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -106,12 +107,17 @@ class FootballFeedService(
         allowedLeagues: List<String> = emptyList()
     ): Result<List<LiveFootballFixture>> = withContext(Dispatchers.IO) {
         try {
+            if (hasNoLeaguesSentinel(allowedLeagues)) {
+                return@withContext Result.success(emptyList())
+            }
             val nowMs = MyanmarTimeUtil.nowMs()
-            val allowedSet = allowedLeagues.map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }.toSet()
+            val allowedSet = resolveEffectiveAllowedLeagues(allowedLeagues)
+                .map { it.lowercase(Locale.US) }
+                .toSet()
             val effectiveFeedSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
             val targetLeagues = espnLeagues.filter { (_, name) ->
                 matchesAllowedLeague(name, effectiveFeedSet)
-            }.ifEmpty { espnLeagues }
+            }
             val allFixtures = linkedMapOf<String, LiveFootballFixture>()
 
             // Include previous UTC day when fetching today (offset 0) so early Yangon morning kickoffs (00:00-06:29 MMT) are included
@@ -129,16 +135,18 @@ class FootballFeedService(
                 }
             }
 
-            val espnJobs = coroutineScope {
-                espnDateSet.flatMap { espnDate ->
-                    targetLeagues.map { (slug, leagueName) ->
-                        async { fetchEspnLeague(slug, leagueName, espnDate, nowMs) }
+            if (targetLeagues.isNotEmpty()) {
+                val espnJobs = coroutineScope {
+                    espnDateSet.flatMap { espnDate ->
+                        targetLeagues.map { (slug, leagueName) ->
+                            async { fetchEspnLeague(slug, leagueName, espnDate, nowMs) }
+                        }
+                    }.awaitAll().flatten()
+                }
+                espnJobs.forEach { fix ->
+                    if (matchesAllowedLeague(fix.league, effectiveFeedSet)) {
+                        mergeFixture(allFixtures, fix)
                     }
-                }.awaitAll().flatten()
-            }
-            espnJobs.forEach { fix ->
-                if (matchesAllowedLeague(fix.league, effectiveFeedSet)) {
-                    mergeFixture(allFixtures, fix)
                 }
             }
 
@@ -178,29 +186,39 @@ class FootballFeedService(
             val prevIso = MyanmarTimeUtil.formatMatchDateIso(targetMidMs - 86_400_000L)
             val nextIso = MyanmarTimeUtil.formatMatchDateIso(targetMidMs + 86_400_000L)
 
-            val allowedSet = allowedLeagues.map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }.toSet()
+            if (hasNoLeaguesSentinel(allowedLeagues)) {
+                return@withContext Result.success(emptyList())
+            }
+            val allowedSet = resolveEffectiveAllowedLeagues(allowedLeagues)
+                .map { it.lowercase(Locale.US) }
+                .toSet()
             val effectiveFeedSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
             val targetLeagues = espnLeagues.filter { (_, name) ->
                 matchesAllowedLeague(name, effectiveFeedSet)
-            }.ifEmpty { espnLeagues }
+            }
 
             val espnDateSet = linkedSetOf(
                 cleanIso.replace("-", ""),
-                prevIso.replace("-", "")
+                prevIso.replace("-", ""),
+                nextIso.replace("-", "")
             )
             val tsdbDateSet = linkedSetOf(cleanIso, prevIso, nextIso)
 
             val allFixtures = linkedMapOf<String, LiveFootballFixture>()
-            val espnJobs = coroutineScope {
-                espnDateSet.flatMap { espnDate ->
-                    targetLeagues.map { (slug, leagueName) ->
-                        async { fetchEspnLeague(slug, leagueName, espnDate, nowMs) }
+            if (targetLeagues.isNotEmpty()) {
+                val espnJobs = coroutineScope {
+                    espnDateSet.flatMap { espnDate ->
+                        targetLeagues.map { (slug, leagueName) ->
+                            async { fetchEspnLeague(slug, leagueName, espnDate, nowMs) }
+                        }
+                    }.awaitAll().flatten()
+                }
+                espnJobs.forEach { fix ->
+                    val inWindow = MyanmarTimeUtil.isWithin30HourWindow(fix.kickoffEpochMs, cleanIso) ||
+                        (fix.kickoffEpochMs <= 0L && fix.matchDate == cleanIso)
+                    if (inWindow && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
+                        mergeFixture(allFixtures, fix)
                     }
-                }.awaitAll().flatten()
-            }
-            espnJobs.forEach { fix ->
-                if (fix.matchDate == cleanIso && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
-                    mergeFixture(allFixtures, fix)
                 }
             }
 
@@ -210,7 +228,9 @@ class FootballFeedService(
                 }.awaitAll().flatten()
             }
             tsdbJobs.forEach { fix ->
-                if (fix.matchDate == cleanIso && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
+                val inWindow = MyanmarTimeUtil.isWithin30HourWindow(fix.kickoffEpochMs, cleanIso) ||
+                    (fix.kickoffEpochMs <= 0L && fix.matchDate == cleanIso)
+                if (inWindow && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
                     mergeFixture(allFixtures, fix)
                 }
             }
@@ -232,6 +252,15 @@ class FootballFeedService(
         val origin = extractOrigin(normalizedUrl)
         val lng = extractLanguageCode(normalizedUrl)
         val cleanTargetIso = targetDateIso?.trim()?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+        if (hasNoLeaguesSentinel(allowedLeagues)) {
+            return@withContext Result.success(
+                OneXBetSyncResult(
+                    fixtures = emptyList(),
+                    usedDirect1xBet = false,
+                    sourceOrigin = origin
+                )
+            )
+        }
         try {
             val (lineFixtures, liveFixtures) = coroutineScope {
                 val lineDeferred = async {
@@ -264,17 +293,21 @@ class FootballFeedService(
             liveFixtures.forEach { mergeFixture(merged, it) }
 
             if (merged.isNotEmpty()) {
-                val allowedSet = allowedLeagues
-                    .map { it.trim().lowercase(Locale.US) }
-                    .filter { it.isNotBlank() }
+                val allowedSet = resolveEffectiveAllowedLeagues(allowedLeagues)
+                    .map { it.lowercase(Locale.US) }
                     .toSet()
                 val effectiveSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
                 val rawList = merged.values.toList().let { list ->
-                    if (cleanTargetIso != null) list.filter { it.matchDate == cleanTargetIso } else list
+                    if (cleanTargetIso != null) {
+                        list.filter { fix ->
+                            MyanmarTimeUtil.isWithin30HourWindow(fix.kickoffEpochMs, cleanTargetIso) ||
+                                (fix.kickoffEpochMs <= 0L && fix.matchDate == cleanTargetIso)
+                        }
+                    } else list
                 }
                 val filtered = rawList.filter { fix ->
                     matchesAllowedLeague(fix.league, effectiveSet)
-                }.ifEmpty { rawList }
+                }
                 if (filtered.isNotEmpty()) {
                     return@withContext Result.success(
                         OneXBetSyncResult(
@@ -523,7 +556,7 @@ class FootballFeedService(
 
             val liveClock = when (mappedStatus) {
                 "finished" -> "FT"
-                "closed" -> if (detail.isNotBlank()) "LIVE $detail" else "LIVE"
+                "closed" -> normalizeLiveClockText(detail)
                 else -> ""
             }
 
@@ -681,6 +714,55 @@ class FootballFeedService(
         merged.values.toList()
     }
 
+    suspend fun reconcileStaleMatches(
+        staleMatches: List<SportMatch>,
+        oneXBetLiveUrl: String = DEFAULT_ONE_X_BET_LIVE_URL
+    ): List<LiveFootballFixture> = withContext(Dispatchers.IO) {
+        if (staleMatches.isEmpty()) return@withContext emptyList()
+        val nowMs = MyanmarTimeUtil.nowMs()
+        val candidateDates = staleMatches
+            .mapNotNull { m ->
+                m.matchDate.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+                    ?: m.kickoffEpochMs.takeIf { it > 0L }?.let { MyanmarTimeUtil.formatMatchDateIso(it) }
+            }
+            .distinct()
+            .take(5)
+        val merged = linkedMapOf<String, LiveFootballFixture>()
+
+        // 1. Check TSDB day feeds for stale match dates
+        if (candidateDates.isNotEmpty()) {
+            fetchTheSportsDbDates(candidateDates).forEach { mergeFixture(merged, it) }
+        }
+        // 2. Check ESPN scoreboard for stale match dates & matching leagues
+        val staleLeagues = espnLeagues.filter { (_, name) ->
+            staleMatches.any { m -> canonicalLeagueName(m.league).equals(name, ignoreCase = true) }
+        }.ifEmpty { espnLeagues.take(15) }
+        if (candidateDates.isNotEmpty() && staleLeagues.isNotEmpty()) {
+            val espnResults = coroutineScope {
+                candidateDates.flatMap { iso ->
+                    val ymd = iso.replace("-", "")
+                    staleLeagues.map { (slug, lName) -> async { fetchEspnLeague(slug, lName, ymd, nowMs) } }
+                }.awaitAll().flatten()
+            }
+            espnResults.forEach { mergeFixture(merged, it) }
+        }
+        // 3. Check 1xBet live feed
+        fetchOneXBetLiveUpdates(oneXBetLiveUrl).forEach { mergeFixture(merged, it) }
+
+        // 4. Direct TSDB searchevents fallback for any still-unmatched stale match (up to 6 per cycle)
+        staleMatches.take(6).forEach { m ->
+            val alreadyFinished = merged.values.any { fix ->
+                fix.status == "finished" &&
+                    fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
+                    fuzzyTeamMatches(fix.awayTeam, m.awayTeam)
+            }
+            if (!alreadyFinished) {
+                searchTheSportsDbMatch(m.homeTeam, m.awayTeam, nowMs).forEach { mergeFixture(merged, it) }
+            }
+        }
+        merged.values.toList()
+    }
+
     suspend fun fetchGoogleSheetCsvMatches(csvUrl: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val exportUrl = normalizeGoogleSheetCsvUrl(csvUrl)
@@ -808,9 +890,10 @@ class FootballFeedService(
             } else {
                 dateStr.take(20)
             }
+            val cleanLiveText = normalizeLiveClockText(rawStatus)
             val kickoff = when (mappedStatus) {
                 "finished" -> "FT"
-                "closed" -> "LIVE ${rawStatus.take(12)}".trim()
+                "closed" -> cleanLiveText
                 else -> if (kickoffEpochMs > 0L) MyanmarTimeUtil.formatKickoffLabel(kickoffEpochMs)
                 else formatDateAndUtcTime(dateStr, timeStr.take(5))
             }
@@ -836,7 +919,7 @@ class FootballFeedService(
                     overOdds = 1.90,
                     underOdds = 1.90,
                     status = mappedStatus,
-                    liveClock = if (mappedStatus == "finished") "FT" else if (mappedStatus == "closed") rawStatus.take(20).ifBlank { "LIVE" } else "",
+                    liveClock = if (mappedStatus == "finished") "FT" else if (mappedStatus == "closed") cleanLiveText.take(24) else "",
                     homeScore = homeScore.coerceIn(0L, 99L),
                     awayScore = awayScore.coerceIn(0L, 99L)
                 )
@@ -1156,6 +1239,7 @@ class FootballFeedService(
 
     companion object {
         private const val TAG = "FootballFeed"
+        const val NO_LEAGUES_SENTINEL = "__NONE__"
         const val DEFAULT_ONE_X_BET_LIVE_URL = "https://1xlite-19808.pro/en/live"
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -1334,7 +1418,63 @@ class FootballFeedService(
             "argentine division 1" to "Argentine Division 1",
             "argentine primera division" to "Argentine Division 1",
             "argentina primera division" to "Argentine Division 1",
-            "liga profesional argentina" to "Argentine Division 1"
+            "liga profesional argentina" to "Argentine Division 1",
+            "england. premier league" to "English Premier League",
+            "england. championship" to "England Championship",
+            "england. league one" to "England League 1",
+            "england. league 1" to "England League 1",
+            "england. national league" to "England National League",
+            "spain. la liga" to "Spanish La Liga",
+            "spain. laliga" to "Spanish La Liga",
+            "spain. primera division" to "Spanish La Liga",
+            "spain. segunda division" to "Spanish La Liga 2",
+            "spain. laliga 2" to "Spanish La Liga 2",
+            "germany. bundesliga" to "German Bundesliga",
+            "germany. 2. bundesliga" to "German Bundesliga 2",
+            "germany. 3. liga" to "German 3.Liga",
+            "italy. serie a" to "Italy Serie A",
+            "italy. serie b" to "Italy Serie B",
+            "france. ligue 1" to "France Ligue 1",
+            "netherlands. eredivisie" to "Holland Eredivisie",
+            "holland. eredivisie" to "Holland Eredivisie",
+            "portugal. primeira liga" to "Liga Portugal 1",
+            "portugal. liga portugal" to "Liga Portugal 1",
+            "portugal. liga portugal 2" to "Liga Portugal 2",
+            "portugal. segunda liga" to "Liga Portugal 2",
+            "belgium. pro league" to "Belgian Pro League",
+            "belgium. jupiler pro league" to "Belgian Pro League",
+            "scotland. premiership" to "Scottish Premiership",
+            "turkey. superlig" to "Turkey Super Lig",
+            "turkey. super lig" to "Turkey Super Lig",
+            "turkey. 1. lig" to "Turkey 1. Lig",
+            "poland. ekstraklasa" to "Poland Ekstraklasa",
+            "poland. i liga" to "Poland Liga 1",
+            "poland. liga 1" to "Poland Liga 1",
+            "greece. super league" to "Greece Super League A",
+            "greece. super league 1" to "Greece Super League A",
+            "switzerland. super league" to "Switzerland Super League",
+            "switzerland. challenge league" to "Switzerland Challenge League",
+            "austria. bundesliga" to "Austrian Bundesliga",
+            "austria. 2. liga" to "Austria Erste Division",
+            "ukraine. premier league" to "Ukrainian Premier League",
+            "denmark. 1st division" to "Danish 1st Division",
+            "sweden. superettan" to "Sweden Superettan",
+            "saudi arabia. saudi pro league" to "Saudi Professional League",
+            "romania. liga 1" to "Romania Liga I",
+            "romania. superliga" to "Romania Liga I",
+            "wales. premier league" to "Welsh Premier League",
+            "azerbaijan. premier league" to "Azerbaijan Premier League",
+            "slovenia. prvaliga" to "Slovenia 1.Liga",
+            "india. super league" to "Indian Super League",
+            "slovakia. super liga" to "Slovak Super Liga",
+            "slovakia. nike liga" to "Slovak Super Liga",
+            "cyprus. 1st division" to "Cyprus 1 Division",
+            "usa. mls" to "USA Major League Soccer",
+            "chile. primera division" to "Chile Primera Division",
+            "paraguay. primera division" to "Primera Division de Paraguay",
+            "brazil. serie b" to "Brazil Serie B",
+            "argentina. primera division" to "Argentine Division 1",
+            "argentina. liga profesional" to "Argentine Division 1"
         )
 
         fun canonicalLeagueName(raw: String): String {
@@ -1351,6 +1491,36 @@ class FootballFeedService(
             val canon = canonicalLeagueName(league)
             val idx = DEFAULT_LEAGUE_OPTIONS.indexOfFirst { it.equals(canon, ignoreCase = true) }
             return if (idx >= 0) idx else Int.MAX_VALUE
+        }
+
+        fun hasNoLeaguesSentinel(allowedLeagues: List<String>): Boolean =
+            allowedLeagues.any { it.trim().equals(NO_LEAGUES_SENTINEL, ignoreCase = true) }
+
+        fun resolveEffectiveAllowedLeagues(allowedLeagues: List<String>): List<String> =
+            allowedLeagues
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals(NO_LEAGUES_SENTINEL, ignoreCase = true) }
+
+        fun isManualOrSheetMatch(m: SportMatch): Boolean =
+            m.id.startsWith("m_") || m.id.startsWith("sh_") || m.externalId.isBlank()
+
+        fun filterMatchesForBoard(
+            matches: List<SportMatch>,
+            allowedLeagues: List<String>
+        ): List<SportMatch> {
+            if (hasNoLeaguesSentinel(allowedLeagues)) {
+                return matches.filter { isManualOrSheetMatch(it) }
+            }
+            val activeLeagues = resolveEffectiveAllowedLeagues(allowedLeagues)
+            if (activeLeagues.isEmpty()) {
+                return matches.filter { m ->
+                    isManualOrSheetMatch(m) || matchesAllowedLeague(m.league, DEFAULT_LEAGUE_LOWER_SET)
+                }
+            }
+            val allowedLower = activeLeagues.map { it.lowercase(Locale.US) }.toSet()
+            return matches.filter { m ->
+                isManualOrSheetMatch(m) || matchesAllowedLeague(m.league, allowedLower)
+            }
         }
 
         fun matchesAllowedLeague(rawLeague: String, allowedLowerSet: Set<String>): Boolean {
@@ -1491,7 +1661,7 @@ class FootballFeedService(
             }
             val liveClock = when (status) {
                 "finished" -> "FT"
-                "closed" -> if (livePeriodClock.isNotBlank()) "LIVE $livePeriodClock" else "LIVE"
+                "closed" -> normalizeLiveClockText(livePeriodClock)
                 else -> ""
             }
 
@@ -1552,6 +1722,14 @@ class FootballFeedService(
                 .removePrefix("ac")
                 .removePrefix("estac")
                 .removePrefix("as")
+        }
+
+        fun normalizeLiveClockText(raw: String): String {
+            var s = raw.trim()
+            while (s.uppercase(Locale.US).startsWith("LIVE")) {
+                s = s.substring(4).trim().trimStart(':', '-', '•', ' ')
+            }
+            return if (s.isBlank()) "LIVE" else "LIVE ${s.take(18)}"
         }
 
         fun fuzzyTeamMatches(a: String, b: String): Boolean {

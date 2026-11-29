@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,12 +10,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -34,12 +36,13 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CurrencyExchange
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalOffer
@@ -48,25 +51,26 @@ import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Stadium
 import androidx.compose.material.icons.filled.StarRate
 import androidx.compose.material.icons.filled.TrendingUp
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +80,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,36 +87,42 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.audio.VoiceNotePlaybackState
+import com.example.data.betting.CashOutQuote
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppUpdateConfig
 import com.example.data.model.AvailableApkUpdate
+import com.example.data.model.BetOrder
 import com.example.data.model.BrandingConfig
+import com.example.data.model.DirectChatMessage
+import com.example.data.model.GroupChatMessage
+import com.example.data.model.LedgerTransaction
+import com.example.data.model.MiniGameControlConfig
+import com.example.data.model.PaymentAccount
+import com.example.data.model.ReferralConfig
+import com.example.data.model.ReferralRecord
+import com.example.data.model.SportMatch
+import com.example.data.model.SupportAgentProfile
 import com.example.data.model.SystemGameConfig
 import com.example.data.model.UiState
 import com.example.data.model.UserAccount
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import com.example.data.network.ApkDownloadHelper
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.example.data.model.WalletConfig
+import com.example.data.model.WalletRequest
+import com.example.data.notifications.NotificationChannelSettings
 import com.example.ui.components.AdminInviteRedeemDialog
 import com.example.ui.components.BrandLogoAvatar
 import com.example.ui.components.HideBarSectionHeader
 import com.example.ui.components.PauseStatusBannerCard
 import com.example.ui.components.formatKs
-import com.example.ui.components.formatRemainingReopenCountdown
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AdminCrimson
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.ChampionshipGoldBright
@@ -132,8 +141,8 @@ import com.example.ui.theme.PearlCard
 import com.example.ui.theme.PearlCardBorder
 import com.example.ui.theme.PitchEmerald
 import com.example.ui.theme.PitchEmeraldDark
-import com.example.ui.theme.SkyInfo
 import com.example.ui.theme.WhiteCardBorder
+import kotlinx.coroutines.delay
 
 enum class CustomerRoute {
     PARLAY,
@@ -170,31 +179,74 @@ private data class MenuTile(
     val gameKey: String? = null
 )
 
+private enum class CustomerBottomNavTab(val label: String, val testTag: String) {
+    HOME("ပင်မ", "customer_nav_home"),
+    RECORDS("မှတ်တမ်း", "customer_nav_records"),
+    CONTACT("ဆက်သွယ်ရန်", "customer_nav_contact"),
+    SHARE("မျှဝေရန်", "customer_nav_share"),
+    SETTINGS("ဆက်တင်", "customer_nav_settings")
+}
+
 @Composable
 fun CustomerHomeScreen(
     accountState: UiState<UserAccount?>,
+    currentUserId: String = "",
     displayName: String,
     isAdmin: Boolean,
     pendingAdminCount: Int,
     systemGameConfig: SystemGameConfig = SystemGameConfig(),
     brandingConfig: BrandingConfig = BrandingConfig(),
+    miniGameControlConfig: MiniGameControlConfig = MiniGameControlConfig(),
     appLanguage: AppLanguage = AppLanguage.MY,
     availableApkUpdate: AvailableApkUpdate? = null,
     apkDownloadUrl: String = AppUpdateConfig.DEFAULT_APK_DOWNLOAD_URL,
     pendingInviteCode: String? = null,
+    matchesState: UiState<List<SportMatch>> = UiState.Success(emptyList()),
+    userOrdersState: UiState<List<BetOrder>> = UiState.Success(emptyList()),
+    userWalletRequestsState: UiState<List<WalletRequest>> = UiState.Success(emptyList()),
+    userTransactionsState: UiState<List<LedgerTransaction>> = UiState.Success(emptyList()),
+    walletConfig: WalletConfig = WalletConfig(),
+    supportAgents: List<SupportAgentProfile> = emptyList(),
+    paymentAccounts: List<PaymentAccount> = emptyList(),
+    directMessagesState: UiState<List<DirectChatMessage>> = UiState.Success(emptyList()),
+    groupMessagesState: UiState<List<GroupChatMessage>> = UiState.Success(emptyList()),
+    referralConfig: ReferralConfig = ReferralConfig(),
+    referrals: List<ReferralRecord> = emptyList(),
+    notificationSettings: NotificationChannelSettings = NotificationChannelSettings(),
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    busy: Boolean = false,
+    evaluateCashOutQuote: (BetOrder) -> CashOutQuote? = { null },
+    onCashOutOrder: (BetOrder) -> Unit = {},
+    onRefreshLiveScores: () -> Unit = {},
+    onDeleteOrder: (String) -> Unit = {},
+    onClearCompletedOrders: (List<String>) -> Unit = {},
+    onSubmitWalletRequest: (String, Long, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendDirectVoiceNote: () -> Unit = {},
+    onStopAndSendGroupVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (String, String) -> Unit = { _, _ -> },
+    onSendDirectMessage: (String) -> Unit = {},
+    onSendGroupMessage: (String) -> Unit = {},
+    onDeleteDirectMessage: (String) -> Unit = {},
+    onDeleteGroupMessage: (String) -> Unit = {},
+    onRedeemReferralCode: (String, () -> Unit) -> Unit = { _, _ -> },
+    onUpdateNotificationSettings: ((NotificationChannelSettings) -> NotificationChannelSettings) -> Unit = {},
+    onSelectLanguage: (AppLanguage) -> Unit = {},
+    onUpdateSecurityPin: (String, () -> Unit) -> Unit = { _, _ -> },
     onConsumePendingInviteCode: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
     onNavigate: (CustomerRoute) -> Unit,
     onSwitchToAdmin: () -> Unit,
     onRedeemInviteCode: (String) -> Unit,
     onStartVoiceCall: () -> Unit = {},
-    onStartVideoCall: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
+    var selectedNavTab by remember { mutableStateOf(CustomerBottomNavTab.HOME) }
+    var recordsSegment by remember { mutableIntStateOf(0) }
     var showInviteDialog by remember { mutableStateOf(false) }
     var prefillInviteCode by remember { mutableStateOf("") }
     LaunchedEffect(pendingInviteCode) {
@@ -204,12 +256,11 @@ fun CustomerHomeScreen(
             showInviteDialog = true
         }
     }
-    var directDownloading by remember { mutableStateOf(false) }
-    var directDownloadProgress by remember { mutableIntStateOf(0) }
-    var directDownloadError by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = selectedNavTab != CustomerBottomNavTab.HOME) {
+        selectedNavTab = CustomerBottomNavTab.HOME
+    }
     var showWalletCard by remember { mutableStateOf(true) }
     var showGamesGrid by remember { mutableStateOf(true) }
-    var showApkCard by remember { mutableStateOf(true) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -251,26 +302,73 @@ fun CustomerHomeScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF060E0B), DeepPitchBg, DeepPitchSurface)
-                )
-            )
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+    Scaffold(
+        containerColor = DeepPitchBg,
+        contentWindowInsets = WindowInsets(0),
+        bottomBar = {
+            NavigationBar(
+                containerColor = DeepPitchSurface,
+                tonalElevation = 0.dp,
+                modifier = Modifier.navigationBarsPadding()
+            ) {
+                CustomerBottomNavTab.entries.forEach { tab ->
+                    val selected = selectedNavTab == tab
+                    val icon = when (tab) {
+                        CustomerBottomNavTab.HOME -> Icons.Default.Home
+                        CustomerBottomNavTab.RECORDS -> Icons.Default.History
+                        CustomerBottomNavTab.CONTACT -> Icons.Default.Forum
+                        CustomerBottomNavTab.SHARE -> Icons.Default.CardGiftcard
+                        CustomerBottomNavTab.SETTINGS -> Icons.Default.Settings
+                    }
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { selectedNavTab = tab },
+                        icon = { Icon(icon, contentDescription = tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = InkDark,
+                            selectedTextColor = ChampionshipGold,
+                            indicatorColor = ChampionshipGold,
+                            unselectedIconColor = Color(0xFF94A3B8),
+                            unselectedTextColor = Color(0xFF94A3B8)
+                        ),
+                        modifier = Modifier.testTag(tab.testTag)
+                    )
+                }
+            }
+        }
+    ) { scaffoldPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 600.dp),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF060E0B), DeepPitchBg, DeepPitchSurface)
+                    )
+                )
+                .padding(scaffoldPadding)
+                .statusBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            when (selectedNavTab) {
+                CustomerBottomNavTab.HOME -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 600.dp),
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
             // Top Header
             item(span = { GridItemSpan(2) }) {
                 Row(
@@ -827,7 +925,13 @@ fun CustomerHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(106.dp)
-                                .clickable { onNavigate(tile.route) }
+                                .clickable {
+                                    when (tile.route) {
+                                        CustomerRoute.CHAT -> selectedNavTab = CustomerBottomNavTab.CONTACT
+                                        CustomerRoute.SETTINGS -> selectedNavTab = CustomerBottomNavTab.SETTINGS
+                                        else -> onNavigate(tile.route)
+                                    }
+                                }
                                 .testTag(tile.testTag),
                             colors = CardDefaults.cardColors(containerColor = PearlCard),
                             border = BorderStroke(1.dp, PearlCardBorder),
@@ -886,13 +990,13 @@ fun CustomerHomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Admin တိုက်ရိုက် ခေါ်ဆိုရန်",
+                                text = "Admin ထံ ဖုန်းခေါ်ဆိုမည်",
                                 color = ChampionshipGold,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Voice Call / Video Call",
+                                text = "Voice Call (အသံဖြင့် တိုက်ရိုက်ဆက်သွယ်ရန်)",
                                 color = Color(0xFFB4C8BE),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -900,237 +1004,144 @@ fun CustomerHomeScreen(
                         Button(
                             onClick = onStartVoiceCall,
                             colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark, contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("home_voice_call_button")
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.height(48.dp).testTag("home_voice_call_button")
                         ) {
                             Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Voice", fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = onStartVideoCall,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("home_video_call_button")
-                        ) {
-                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Video", fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Voice Call", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-            }
-
-            item(span = { GridItemSpan(2) }) {
-                HideBarSectionHeader(
-                    title = "APK တိုက်ရိုက်ဒေါင်းရန် & မျှဝေရန်",
-                    isVisible = showApkCard,
-                    onToggle = { showApkCard = !showApkCard },
-                    testTag = "hide_bar_customer_apk_card"
-                )
-            }
-
-            if (showApkCard) {
-                item(span = { GridItemSpan(2) }) {
-                    val resolvedApkUrl = remember(availableApkUpdate, apkDownloadUrl) {
-                        ApkDownloadHelper.toDirectDownloadUrl(
-                            availableApkUpdate?.downloadUrl?.ifBlank { apkDownloadUrl } ?: apkDownloadUrl
-                        ).ifBlank { AppUpdateConfig.DEFAULT_APK_DOWNLOAD_URL }
-                    }
-                    val appDisplayName = brandingConfig.appName.ifBlank { "လိုတရ" }
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = DeepPitchElevated),
-                        border = BorderStroke(1.dp, PitchEmerald.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_direct_apk_card")
-                    ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "APK တိုက်ရိုက်ဒေါင်းရန် & မျှဝေရန်",
-                            color = ChampionshipGold,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Link နှိပ်၍ တိုက်ရိုက်ဒေါင်းနိုင်သလို ဖုန်းထဲမှ APK ဖိုင်ကိုပါ တိုက်ရိုက် ရှယ်ပို့နိုင်ပါသည်။",
-                            color = Color(0xFFB4C8BE),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (directDownloading) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (directDownloadProgress > 0) {
-                                    LinearProgressIndicator(
-                                        progress = { directDownloadProgress / 100f },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = "APK ဒေါင်းလုဒ်ဆွဲနေသည်... $directDownloadProgress%",
-                                        color = Color(0xFF34D399),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                }
-                            }
-                        }
-                        if (directDownloadError != null) {
-                            Text(
-                                text = directDownloadError!!,
-                                color = Color(0xFFFCA5A5),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                enabled = !directDownloading,
-                                onClick = {
-                                    if (availableApkUpdate != null) {
-                                        onOpenUpdateDialog()
-                                    } else {
-                                        directDownloading = true
-                                        directDownloadProgress = 0
-                                        directDownloadError = null
-                                        scope.launch {
-                                            ApkDownloadHelper.downloadApkToCache(
-                                                context = context,
-                                                rawUrl = resolvedApkUrl,
-                                                onProgress = { pct -> directDownloadProgress = pct }
-                                            ).onSuccess { file ->
-                                                directDownloading = false
-                                                ApkDownloadHelper.installApkFile(context, file)
-                                                    .onFailure { err ->
-                                                        directDownloadError = err.localizedMessage
-                                                    }
-                                            }.onFailure { err ->
-                                                directDownloading = false
-                                                directDownloadError = err.localizedMessage ?: "APK တိုက်ရိုက်ဒေါင်း၍မရပါ"
-                                            }
-                                        }
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark, contentColor = Color.White),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f).testTag("home_direct_apk_download_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("APK ဒေါင်းမည်", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val shareText = ApkDownloadHelper.buildApkShareText(
-                                        appName = appDisplayName,
-                                        rawUrl = resolvedApkUrl,
-                                        versionLabel = availableApkUpdate?.versionLabel.orEmpty()
-                                    )
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "$appDisplayName APK Direct Download")
-                                        putExtra(Intent.EXTRA_TEXT, shareText)
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Direct APK Link မျှဝေမည်"))
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f).testTag("home_share_direct_link_button")
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Link ရှယ်မည်", color = Color(0xFF34D399), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val shareText = ApkDownloadHelper.buildApkShareText(
-                                    appName = appDisplayName,
-                                    rawUrl = resolvedApkUrl,
-                                    versionLabel = availableApkUpdate?.versionLabel.orEmpty()
-                                )
-                                clipboard.setText(AnnotatedString(shareText))
-                                Toast.makeText(context, "Customer Share Link ကူးယူပြီးပါပြီ", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("home_copy_share_link_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color(0xFFD7EAE1), modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Share Link ကူးယူမည် (${ApkDownloadHelper.CUSTOMER_SHARE_DEEP_LINK})", color = Color(0xFFD7EAE1), maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    ApkDownloadHelper.shareInstalledApkFile(context, appDisplayName)
-                                        .onFailure { err ->
-                                            Toast.makeText(
-                                                context,
-                                                err.localizedMessage ?: "APK ဖိုင်တိုက်ရိုက်ရှယ်၍မရပါ",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("home_share_apk_file_button")
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("APK ဖိုင်တိုက်ရိုက်ပို့မည် (Install Ready .apk)", color = ChampionshipGold, maxLines = 1)
-                        }
-                        if (isAdmin) {
-                            HorizontalDivider(color = Color(0xFF1F473A))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val adminLink = ApkDownloadHelper.buildAdminPortalLink()
-                                        clipboard.setText(AnnotatedString(adminLink))
-                                        Toast.makeText(context, "Admin Link ကူးယူပြီး: $adminLink", Toast.LENGTH_SHORT).show()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("home_copy_admin_link_button")
-                                ) {
-                                    Icon(Icons.Default.Link, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Admin Link ကူး", color = ChampionshipGold, maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val adminLink = ApkDownloadHelper.buildAdminPortalLink()
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_SUBJECT, "$appDisplayName Admin Portal Link")
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "$appDisplayName Admin Link: $adminLink\nApp Download: $resolvedApkUrl"
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Admin Link မျှဝေမည်"))
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("home_share_admin_link_button")
-                                ) {
-                                    Icon(Icons.Default.Share, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Admin Link ရှယ်", color = Color(0xFF34D399), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             }
 
             item(span = { GridItemSpan(2) }) {
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+                }
+
+                CustomerBottomNavTab.RECORDS -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(DeepPitchSurface)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val chips = listOf(
+                                Triple(0, "လက်ရှိစလစ်", "records_chip_active"),
+                                Triple(1, "ပြီးဆုံးစလစ်", "records_chip_past"),
+                                Triple(2, "ငွေစာရင်း", "records_chip_wallet")
+                            )
+                            chips.forEach { (idx, label, tag) ->
+                                FilterChip(
+                                    selected = recordsSegment == idx,
+                                    onClick = { recordsSegment = idx },
+                                    label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ChampionshipGold,
+                                        selectedLabelColor = InkDark
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag(tag)
+                                )
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (recordsSegment) {
+                                0 -> OrdersHistoryScreen(
+                                    activeOnly = true,
+                                    ordersState = userOrdersState,
+                                    matchesState = matchesState,
+                                    embedded = true,
+                                    evaluateCashOutQuote = evaluateCashOutQuote,
+                                    onCashOutOrder = onCashOutOrder,
+                                    onRefreshLiveScores = onRefreshLiveScores
+                                )
+                                1 -> OrdersHistoryScreen(
+                                    activeOnly = false,
+                                    ordersState = userOrdersState,
+                                    matchesState = matchesState,
+                                    embedded = true,
+                                    onRefreshLiveScores = onRefreshLiveScores,
+                                    onDeleteOrder = onDeleteOrder,
+                                    onClearCompletedOrders = onClearCompletedOrders
+                                )
+                                else -> WalletLedgerScreen(
+                                    accountState = accountState,
+                                    requestsState = userWalletRequestsState,
+                                    transactionsState = userTransactionsState,
+                                    walletConfig = walletConfig,
+                                    brandingConfig = brandingConfig,
+                                    supportAgents = supportAgents,
+                                    paymentAccounts = paymentAccounts,
+                                    embedded = true,
+                                    busy = busy,
+                                    onSubmitWalletRequest = onSubmitWalletRequest
+                                )
+                            }
+                        }
+                    }
+                }
+
+                CustomerBottomNavTab.CONTACT -> {
+                    ChatHubScreen(
+                        currentUserId = currentUserId,
+                        isAdmin = isAdmin,
+                        directMessagesState = directMessagesState,
+                        groupMessagesState = groupMessagesState,
+                        brandingConfig = brandingConfig,
+                        supportAgents = supportAgents,
+                        embedded = true,
+                        isRecordingVoiceNote = isRecordingVoiceNote,
+                        voiceNoteRecordingSec = voiceNoteRecordingSec,
+                        voiceNotePlayback = voiceNotePlayback,
+                        onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                        onStopAndSendDirectVoiceNote = onStopAndSendDirectVoiceNote,
+                        onStopAndSendGroupVoiceNote = onStopAndSendGroupVoiceNote,
+                        onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                        onToggleAudioPlayback = onToggleAudioPlayback,
+                        onSendDirectMessage = onSendDirectMessage,
+                        onSendGroupMessage = onSendGroupMessage,
+                        onDeleteDirectMessage = onDeleteDirectMessage,
+                        onDeleteGroupMessage = onDeleteGroupMessage,
+                        onStartVoiceCall = onStartVoiceCall
+                    )
+                }
+
+                CustomerBottomNavTab.SHARE -> {
+                    CustomerReferralScreen(
+                        account = account,
+                        referralConfig = referralConfig,
+                        referrals = referrals,
+                        appName = brandingConfig.appName.ifBlank { "လိုတရ" },
+                        isAdmin = isAdmin,
+                        availableApkUpdate = availableApkUpdate,
+                        apkDownloadUrl = apkDownloadUrl,
+                        busy = busy,
+                        onRedeemReferralCode = onRedeemReferralCode,
+                        onOpenUpdateDialog = onOpenUpdateDialog
+                    )
+                }
+
+                CustomerBottomNavTab.SETTINGS -> {
+                    SettingsAndRulesScreen(
+                        account = account,
+                        displayName = displayName,
+                        currentLanguage = appLanguage,
+                        systemGameConfig = systemGameConfig,
+                        brandingConfig = brandingConfig,
+                        miniGameControlConfig = miniGameControlConfig,
+                        apkDownloadUrl = apkDownloadUrl,
+                        isAdmin = isAdmin,
+                        embedded = true,
+                        notificationSettings = notificationSettings,
+                        onUpdateNotificationSettings = onUpdateNotificationSettings,
+                        onSelectLanguage = onSelectLanguage,
+                        onUpdateSecurityPin = onUpdateSecurityPin
+                    )
+                }
             }
         }
     }

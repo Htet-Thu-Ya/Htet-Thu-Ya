@@ -72,6 +72,7 @@ import com.example.data.model.MiniGameControlConfig
 import com.example.data.model.SystemGameConfig
 import com.example.data.model.UserAccount
 import com.example.data.network.ApkDownloadHelper
+import com.example.data.notifications.NotificationChannelSettings
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.components.formatKs
 import com.example.ui.theme.ChampionshipGold
@@ -93,9 +94,12 @@ fun SettingsAndRulesScreen(
     miniGameControlConfig: MiniGameControlConfig = MiniGameControlConfig(),
     apkDownloadUrl: String = AppUpdateConfig.DEFAULT_APK_DOWNLOAD_URL,
     isAdmin: Boolean = false,
+    embedded: Boolean = false,
+    notificationSettings: NotificationChannelSettings = NotificationChannelSettings(),
+    onUpdateNotificationSettings: ((NotificationChannelSettings) -> NotificationChannelSettings) -> Unit = {},
     onSelectLanguage: (AppLanguage) -> Unit,
     onUpdateSecurityPin: (String, () -> Unit) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -107,23 +111,19 @@ fun SettingsAndRulesScreen(
 
     val isEnglish = currentLanguage == AppLanguage.EN
 
-    Scaffold(
-        containerColor = DeepPitchBg,
-        topBar = {
-            SubScreenTopBar(
-                title = if (isEnglish) "Settings & Rules" else "ဆက်တင် / စည်းကမ်း",
-                onBack = onBack
-            )
-        }
-    ) { padding ->
+    val listContent: @Composable (Modifier) -> Unit = { containerMod ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = containerMod.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                NotificationChannelPreferencesCard(
+                    settings = notificationSettings,
+                    onUpdate = onUpdateNotificationSettings
+                )
+            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
@@ -177,6 +177,22 @@ fun SettingsAndRulesScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (embedded) {
+        listContent(Modifier)
+    } else {
+        Scaffold(
+            containerColor = DeepPitchBg,
+            topBar = {
+                SubScreenTopBar(
+                    title = if (isEnglish) "Settings & Rules" else "ဆက်တင် / စည်းကမ်း",
+                    onBack = onBack
+                )
+            }
+        ) { padding ->
+            listContent(Modifier.padding(padding))
         }
     }
 

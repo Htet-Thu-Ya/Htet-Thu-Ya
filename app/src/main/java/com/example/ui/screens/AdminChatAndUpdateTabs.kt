@@ -36,7 +36,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.Videocam
+import com.example.data.audio.VoiceNotePlaybackState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -97,6 +97,14 @@ fun AdminChatTab(
     groupMessages: List<GroupChatMessage>,
     initialCustomerUid: String?,
     onClearInitialCustomer: () -> Unit,
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendAdminDirectVoiceNote: (threadUserId: String) -> Unit = {},
+    onStopAndSendGroupVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (messageId: String, audioBase64: String) -> Unit = { _, _ -> },
     onSendAdminDirectMessage: (threadUserId: String, text: String) -> Unit,
     onDeleteDirectMessage: (String) -> Unit,
     onSendGroupMessage: (String) -> Unit,
@@ -157,6 +165,14 @@ fun AdminChatTab(
                 messages = groupMessages,
                 currentUserId = currentUserId,
                 isAdminViewer = true,
+                embedded = true,
+                isRecordingVoiceNote = isRecordingVoiceNote,
+                voiceNoteRecordingSec = voiceNoteRecordingSec,
+                voiceNotePlayback = voiceNotePlayback,
+                onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                onStopAndSendVoiceNote = onStopAndSendGroupVoiceNote,
+                onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                onToggleAudioPlayback = onToggleAudioPlayback,
                 onSend = onSendGroupMessage,
                 onDeleteMessage = onDeleteGroupMessage
             )
@@ -212,15 +228,22 @@ fun AdminChatTab(
                                                 if (user != null) {
                                                     com.example.ui.components.OnlineStatusDot(
                                                         isOnline = user.isOnline,
-                                                        lastSeenTs = user.lastSeenAt
+                                                        lastSeenTs = user.lastSeenAt,
+                                                        activityStatus = user.activityStatus,
+                                                        activityLabel = user.currentActivityLabel
                                                     )
                                                 }
                                             }
                                             if (user?.email?.isNotBlank() == true) {
                                                 Text(user.email, color = PitchEmeraldDark, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
+                                            val previewText = when {
+                                                lastMsg == null -> "စကားပြောရန် နှိပ်ပါ"
+                                                lastMsg.messageType == "audio" -> "${lastMsg.senderName}: 🎤 Voice Note (${lastMsg.audioDurationSec}s)"
+                                                else -> "${lastMsg.senderName}: ${lastMsg.text}"
+                                            }
                                             Text(
-                                                text = if (lastMsg != null) "${lastMsg.senderName}: ${lastMsg.text}" else "စကားပြောရန် နှိပ်ပါ",
+                                                text = previewText,
                                                 color = InkMuted,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 maxLines = 1,
@@ -234,12 +257,6 @@ fun AdminChatTab(
                                             modifier = Modifier.testTag("admin_chat_voice_call_$uid")
                                         ) {
                                             Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = PitchEmeraldDark)
-                                        }
-                                        IconButton(
-                                            onClick = { onCallCustomer(uid, name, "video") },
-                                            modifier = Modifier.testTag("admin_chat_video_call_$uid")
-                                        ) {
-                                            Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = Color(0xFF0284C7))
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             if (threadMsgs.isNotEmpty()) {
@@ -287,7 +304,9 @@ fun AdminChatTab(
                                     if (targetUser != null) {
                                         com.example.ui.components.OnlineStatusDot(
                                             isOnline = targetUser.isOnline,
-                                            lastSeenTs = targetUser.lastSeenAt
+                                            lastSeenTs = targetUser.lastSeenAt,
+                                            activityStatus = targetUser.activityStatus,
+                                            activityLabel = targetUser.currentActivityLabel
                                         )
                                     }
                                 }
@@ -303,12 +322,6 @@ fun AdminChatTab(
                             ) {
                                 Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = Color(0xFF34D399))
                             }
-                            IconButton(
-                                onClick = { onCallCustomer(selectedUid, targetName, "video") },
-                                modifier = Modifier.testTag("admin_thread_video_call")
-                            ) {
-                                Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = Color(0xFF38BDF8))
-                            }
                             OutlinedButton(onClick = { activeThreadUid = null }) {
                                 Text("စာရင်း", color = ChampionshipGold)
                             }
@@ -321,6 +334,14 @@ fun AdminChatTab(
                     currentUserId = currentUserId,
                     isAdminViewer = true,
                     emptyHint = "$targetName နှင့် တိုက်ရိုက်စကားပြောခန်း စတင်ပါ။",
+                    embedded = true,
+                    isRecordingVoiceNote = isRecordingVoiceNote,
+                    voiceNoteRecordingSec = voiceNoteRecordingSec,
+                    voiceNotePlayback = voiceNotePlayback,
+                    onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                    onStopAndSendVoiceNote = { onStopAndSendAdminDirectVoiceNote(selectedUid) },
+                    onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                    onToggleAudioPlayback = onToggleAudioPlayback,
                     onSend = { text -> onSendAdminDirectMessage(selectedUid, text) },
                     onDeleteMessage = onDeleteDirectMessage
                 )

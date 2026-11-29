@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,18 +34,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Videocam
+import androidx.core.content.ContextCompat
+import com.example.data.audio.VoiceNotePlaybackState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -390,27 +399,28 @@ fun ChatHubScreen(
     groupMessagesState: UiState<List<GroupChatMessage>>,
     brandingConfig: BrandingConfig = BrandingConfig(),
     supportAgents: List<SupportAgentProfile> = emptyList(),
+    embedded: Boolean = false,
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendDirectVoiceNote: () -> Unit = {},
+    onStopAndSendGroupVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (messageId: String, audioBase64: String) -> Unit = { _, _ -> },
     onSendDirectMessage: (String) -> Unit,
     onSendGroupMessage: (String) -> Unit,
     onDeleteDirectMessage: (String) -> Unit,
     onDeleteGroupMessage: (String) -> Unit,
     onStartVoiceCall: () -> Unit = {},
-    onStartVideoCall: () -> Unit = {},
-    onBack: () -> Unit
+    onBack: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAgentDirectory by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = DeepPitchBg,
-        topBar = {
-            SubScreenTopBar(title = "ဆက်သွယ်ရေး Chatbox", onBack = onBack)
-        }
-    ) { padding ->
+    val contentBlock: @Composable (Modifier) -> Unit = { containerModifier ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = containerModifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             TabRow(
@@ -467,7 +477,7 @@ fun ChatHubScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Admin တိုက်ရိုက်ခေါ်ရန်",
+                                            text = "Admin တိုက်ရိုက် ဖုန်းခေါ်ရန် (Voice Only)",
                                             color = ChampionshipGold,
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
@@ -476,22 +486,12 @@ fun ChatHubScreen(
                                         Button(
                                             onClick = onStartVoiceCall,
                                             colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark, contentColor = Color.White),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("chat_voice_call_button")
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier.height(48.dp).testTag("chat_voice_call_button")
                                         ) {
                                             Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Voice", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                        }
-                                        Button(
-                                            onClick = onStartVideoCall,
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("chat_video_call_button")
-                                        ) {
-                                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Video", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Voice Call", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                         }
                                     }
 
@@ -556,7 +556,15 @@ fun ChatHubScreen(
                                             messages = directMessagesState.data,
                                             currentUserId = currentUserId,
                                             isAdminViewer = isAdmin,
-                                            emptyHint = "Admin ထံ မေးမြန်းလိုသည်များ၊ ငွေသွင်း/ငွေထုတ် သို့မဟုတ် အကူအညီများကို ဤနေရာတွင် တိုက်ရိုက် စာပို့/ဖုန်းခေါ်နိုင်ပါသည်။",
+                                            emptyHint = "Admin ထံ မေးမြန်းလိုသည်များ၊ ငွေသွင်း/ငွေထုတ် သို့မဟုတ် အကူအညီများကို ဤနေရာတွင် စာပို့ / Voice Note / Voice Call ခေါ်နိုင်ပါသည်။",
+                                            embedded = embedded,
+                                            isRecordingVoiceNote = isRecordingVoiceNote,
+                                            voiceNoteRecordingSec = voiceNoteRecordingSec,
+                                            voiceNotePlayback = voiceNotePlayback,
+                                            onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                                            onStopAndSendVoiceNote = onStopAndSendDirectVoiceNote,
+                                            onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                                            onToggleAudioPlayback = onToggleAudioPlayback,
                                             onSend = onSendDirectMessage,
                                             onDeleteMessage = onDeleteDirectMessage
                                         )
@@ -578,6 +586,14 @@ fun ChatHubScreen(
                                     messages = groupMessagesState.data,
                                     currentUserId = currentUserId,
                                     isAdminViewer = isAdmin,
+                                    embedded = embedded,
+                                    isRecordingVoiceNote = isRecordingVoiceNote,
+                                    voiceNoteRecordingSec = voiceNoteRecordingSec,
+                                    voiceNotePlayback = voiceNotePlayback,
+                                    onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+                                    onStopAndSendVoiceNote = onStopAndSendGroupVoiceNote,
+                                    onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
+                                    onToggleAudioPlayback = onToggleAudioPlayback,
                                     onSend = onSendGroupMessage,
                                     onDeleteMessage = onDeleteGroupMessage
                                 )
@@ -588,6 +604,19 @@ fun ChatHubScreen(
             }
         }
     }
+
+    if (embedded) {
+        contentBlock(Modifier)
+    } else {
+        Scaffold(
+            containerColor = DeepPitchBg,
+            topBar = {
+                SubScreenTopBar(title = "ဆက်သွယ်ရေး Chatbox", onBack = onBack)
+            }
+        ) { padding ->
+            contentBlock(Modifier.padding(padding))
+        }
+    }
 }
 
 @Composable
@@ -596,6 +625,14 @@ fun DirectChatThreadContent(
     currentUserId: String,
     isAdminViewer: Boolean,
     emptyHint: String,
+    embedded: Boolean = false,
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (messageId: String, audioBase64: String) -> Unit = { _, _ -> },
     onSend: (String) -> Unit,
     onDeleteMessage: (String) -> Unit
 ) {
@@ -611,7 +648,7 @@ fun DirectChatThreadContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
+            .then(if (embedded) Modifier else Modifier.navigationBarsPadding())
             .imePadding()
     ) {
         if (messages.isEmpty()) {
@@ -638,10 +675,17 @@ fun DirectChatThreadContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    val isAudioActive = voiceNotePlayback.activeMessageId == msg.id
                     ChatMessageBubble(
                         senderName = msg.senderName,
                         senderRole = msg.senderRole,
                         text = msg.text,
+                        messageType = msg.messageType,
+                        audioBase64 = msg.audioBase64,
+                        audioDurationSec = msg.audioDurationSec,
+                        isAudioPlaying = isAudioActive && voiceNotePlayback.isPlaying,
+                        audioProgressRatio = if (isAudioActive) voiceNotePlayback.progressRatio else 0f,
+                        onToggleAudioPlayback = { onToggleAudioPlayback(msg.id, msg.audioBase64) },
                         timestampLabel = formatTimestamp(msg.createdAt),
                         isMine = msg.senderId == currentUserId,
                         canDelete = isAdminViewer,
@@ -656,6 +700,11 @@ fun DirectChatThreadContent(
             onDraftChange = { draft = it },
             placeholder = "မက်ဆေ့ချ် ရိုက်ထည့်ပါ...",
             testTagPrefix = "direct_chat",
+            isRecordingVoiceNote = isRecordingVoiceNote,
+            voiceNoteRecordingSec = voiceNoteRecordingSec,
+            onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+            onStopAndSendVoiceNote = onStopAndSendVoiceNote,
+            onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
             onSend = {
                 val clean = draft.trim()
                 if (clean.isNotEmpty()) {
@@ -672,6 +721,14 @@ fun GroupChatThreadContent(
     messages: List<GroupChatMessage>,
     currentUserId: String,
     isAdminViewer: Boolean,
+    embedded: Boolean = false,
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    voiceNotePlayback: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
+    onToggleAudioPlayback: (messageId: String, audioBase64: String) -> Unit = { _, _ -> },
     onSend: (String) -> Unit,
     onDeleteMessage: (String) -> Unit
 ) {
@@ -687,7 +744,7 @@ fun GroupChatThreadContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
+            .then(if (embedded) Modifier else Modifier.navigationBarsPadding())
             .imePadding()
     ) {
         if (messages.isEmpty()) {
@@ -718,10 +775,17 @@ fun GroupChatThreadContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    val isAudioActive = voiceNotePlayback.activeMessageId == msg.id
                     ChatMessageBubble(
                         senderName = msg.senderName,
                         senderRole = msg.senderRole,
                         text = msg.text,
+                        messageType = msg.messageType,
+                        audioBase64 = msg.audioBase64,
+                        audioDurationSec = msg.audioDurationSec,
+                        isAudioPlaying = isAudioActive && voiceNotePlayback.isPlaying,
+                        audioProgressRatio = if (isAudioActive) voiceNotePlayback.progressRatio else 0f,
+                        onToggleAudioPlayback = { onToggleAudioPlayback(msg.id, msg.audioBase64) },
                         timestampLabel = formatTimestamp(msg.createdAt),
                         isMine = msg.senderId == currentUserId,
                         canDelete = isAdminViewer || msg.senderId == currentUserId,
@@ -736,6 +800,11 @@ fun GroupChatThreadContent(
             onDraftChange = { draft = it },
             placeholder = "Group ထဲသို့ စာပို့ပါ...",
             testTagPrefix = "group_chat",
+            isRecordingVoiceNote = isRecordingVoiceNote,
+            voiceNoteRecordingSec = voiceNoteRecordingSec,
+            onStartVoiceNoteRecording = onStartVoiceNoteRecording,
+            onStopAndSendVoiceNote = onStopAndSendVoiceNote,
+            onCancelVoiceNoteRecording = onCancelVoiceNoteRecording,
             onSend = {
                 val clean = draft.trim()
                 if (clean.isNotEmpty()) {
@@ -752,6 +821,12 @@ private fun ChatMessageBubble(
     senderName: String,
     senderRole: String,
     text: String,
+    messageType: String = "text",
+    audioBase64: String = "",
+    audioDurationSec: Int = 0,
+    isAudioPlaying: Boolean = false,
+    audioProgressRatio: Float = 0f,
+    onToggleAudioPlayback: () -> Unit = {},
     timestampLabel: String,
     isMine: Boolean,
     canDelete: Boolean,
@@ -823,11 +898,47 @@ private fun ChatMessageBubble(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = text,
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                if (messageType == "audio" && audioBase64.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        IconButton(
+                            onClick = onToggleAudioPlayback,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(ChampionshipGold)
+                                .testTag("voice_note_play_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isAudioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isAudioPlaying) "Pause voice note" else "Play voice note",
+                                tint = InkDark
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { audioProgressRatio.coerceIn(0f, 1f) },
+                                color = ChampionshipGold,
+                                trackColor = Color.White.copy(alpha = 0.22f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "🎤 Voice Note • 00:${audioDurationSec.coerceAtLeast(1).toString().padStart(2, '0')}",
+                                color = Color(0xFFD7EAE1),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = text,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = timestampLabel,
@@ -845,48 +956,138 @@ private fun ChatComposerBar(
     onDraftChange: (String) -> Unit,
     placeholder: String,
     testTagPrefix: String,
+    isRecordingVoiceNote: Boolean = false,
+    voiceNoteRecordingSec: Int = 0,
+    onStartVoiceNoteRecording: () -> Unit = {},
+    onStopAndSendVoiceNote: () -> Unit = {},
+    onCancelVoiceNoteRecording: () -> Unit = {},
     onSend: () -> Unit
 ) {
+    val context = LocalContext.current
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onStartVoiceNoteRecording()
+        } else {
+            Toast.makeText(context, "Voice Note အသံသွင်းရန် မိုက်ခရိုဖုန်း ခွင့်ပြုချက် လိုအပ်ပါသည်", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     Surface(
         color = DeepPitchSurface,
         tonalElevation = 6.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { if (it.length <= 1000) onDraftChange(it) },
-                placeholder = { Text(placeholder) },
-                maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ChampionshipGold,
-                    unfocusedBorderColor = Color(0xFF395649),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
-                ),
+        if (isRecordingVoiceNote) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("${testTagPrefix}_input")
-            )
-            Button(
-                onClick = onSend,
-                enabled = draft.trim().isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ChampionshipGold,
-                    contentColor = InkDark
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .height(52.dp)
-                    .testTag("${testTagPrefix}_send_button")
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                IconButton(
+                    onClick = onCancelVoiceNoteRecording,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("${testTagPrefix}_voice_cancel_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Cancel recording", tint = Color(0xFFFCA5A5))
+                }
+                Surface(
+                    color = Color(0xFF3F1219),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, AdminCrimson),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444))
+                        )
+                        Text(
+                            text = "အသံသွင်းနေသည် • 00:${voiceNoteRecordingSec.toString().padStart(2, '0')}",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                Button(
+                    onClick = onStopAndSendVoiceNote,
+                    colors = ButtonDefaults.buttonColors(containerColor = ChampionshipGold, contentColor = InkDark),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("${testTagPrefix}_voice_send_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice note")
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 1000) onDraftChange(it) },
+                    placeholder = { Text(placeholder) },
+                    maxLines = 3,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ChampionshipGold,
+                        unfocusedBorderColor = Color(0xFF395649),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("${testTagPrefix}_input")
+                )
+                IconButton(
+                    onClick = {
+                        val micOk = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (micOk) {
+                            onStartVoiceNoteRecording()
+                        } else {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PitchEmeraldDark)
+                        .testTag("${testTagPrefix}_voice_record_button")
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "Record voice note", tint = Color.White)
+                }
+                Button(
+                    onClick = onSend,
+                    enabled = draft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ChampionshipGold,
+                        contentColor = InkDark
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("${testTagPrefix}_send_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                }
             }
         }
     }

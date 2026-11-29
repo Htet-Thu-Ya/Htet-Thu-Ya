@@ -1086,4 +1086,195 @@ class AutoSettleAndPauseTest {
             )
         )
     }
+
+    @Test
+    fun filterMatchesForBoard_respectsNoneSentinelAndManualMatches() {
+        val ffs = com.example.data.network.FootballFeedService
+        val feedPl = SportMatch(
+            id = "ext_pl_1",
+            externalId = "1xbet_1001",
+            league = "English Premier League",
+            homeTeam = "Arsenal",
+            awayTeam = "Chelsea",
+            createdBy = "system_auto"
+        )
+        val feedTurkey = SportMatch(
+            id = "ext_tr_1",
+            externalId = "1xbet_1002",
+            league = "Turkey 1. Lig",
+            homeTeam = "Eyupspor",
+            awayTeam = "Kocaelispor",
+            createdBy = "system_auto"
+        )
+        val manualMatch = SportMatch(
+            id = "manual_1",
+            externalId = "",
+            league = "Custom Cup",
+            homeTeam = "Yangon Utd",
+            awayTeam = "Shan Utd",
+            createdBy = "admin_1"
+        )
+        val all = listOf(feedPl, feedTurkey, manualMatch)
+
+        // When allowedLeagues is NO_LEAGUES_SENTINEL, only manual/sheet matches show; auto feed matches are hidden
+        val noneFiltered = ffs.filterMatchesForBoard(all, listOf(ffs.NO_LEAGUES_SENTINEL))
+        assertEquals(listOf("manual_1"), noneFiltered.map { it.id })
+
+        // When only Turkey 1. Lig is enabled, Arsenal vs Chelsea (EPL) MUST NOT leak in
+        val turkeyFiltered = ffs.filterMatchesForBoard(all, listOf("Turkey 1. Lig"))
+        assertEquals(listOf("ext_tr_1", "manual_1"), turkeyFiltered.map { it.id })
+
+        // resolveEffectiveAllowedLeagues keeps NO_LEAGUES_SENTINEL -> emptySet()
+        assertTrue(ffs.hasNoLeaguesSentinel(listOf(ffs.NO_LEAGUES_SENTINEL)))
+        assertTrue(ffs.resolveEffectiveAllowedLeagues(listOf(ffs.NO_LEAGUES_SENTINEL)).isEmpty())
+    }
+
+    @Test
+    fun autoSettleEngine_parlaySettlesLossEarlyWhenOneLegLostWhileAnotherIsOpen() {
+        val lostMatch = SportMatch(
+            id = "m_lost",
+            homeTeam = "Team A",
+            awayTeam = "Team B",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 1.92,
+            goalOdds = 1.90,
+            status = "finished",
+            homeScore = 0L,
+            awayScore = 2L
+        )
+        val openMatch = SportMatch(
+            id = "m_open",
+            homeTeam = "Team C",
+            awayTeam = "Team D",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 1.92,
+            goalOdds = 1.90,
+            status = "open",
+            homeScore = 0L,
+            awayScore = 0L
+        )
+        val order = BetOrder(
+            id = "parlay_early_loss",
+            orderType = "parlay",
+            selections = listOf("Team A (-0.5)", "Team C (-0.5)"),
+            matchIds = listOf("m_lost", "m_open"),
+            pickKeys = listOf("home", "home"),
+            stakeKs = 10_000L,
+            multiplier = 3.68,
+            potentialPayoutKs = 36_800L,
+            status = "accepted"
+        )
+        val decision = AutoSettleEngine.evaluate(
+            order = order,
+            matchesById = mapOf("m_lost" to lostMatch, "m_open" to openMatch),
+            draws = emptyList()
+        )
+        assertEquals(AutoSettleDecision.Loss, decision)
+    }
+
+    @Test
+    fun footballFeedService_normalizeLiveClockText_deduplicatesTokens() {
+        val ffs = com.example.data.network.FootballFeedService
+        assertEquals("LIVE", ffs.normalizeLiveClockText("LIVE LIVE"))
+        assertEquals("LIVE", ffs.normalizeLiveClockText("live   LIVE"))
+        assertEquals("45'", ffs.normalizeLiveClockText("45'"))
+        assertEquals("HT", ffs.normalizeLiveClockText("HT HT"))
+    }
+
+    @Test
+    fun myanmarTimeUtil_isWithin30HourWindow_covers00ToNext06Mmt() {
+        val mtu = com.example.data.util.MyanmarTimeUtil
+        val window = mtu.yangonDay30HourWindow("2026-11-28")!!
+        assertTrue(mtu.isWithin30HourWindow(window.first, "2026-11-28"))
+        assertTrue(mtu.isWithin30HourWindow(window.first + 12 * 3_600_000L, "2026-11-28"))
+        assertTrue(mtu.isWithin30HourWindow(window.second, "2026-11-28"))
+        assertFalse(mtu.isWithin30HourWindow(window.first - 60_000L, "2026-11-28"))
+        assertFalse(mtu.isWithin30HourWindow(window.second + 60_000L, "2026-11-28"))
+    }
+
+    @Test
+    fun cashOutCalculator_evaluatesEligibleAndBlockedQuotes() {
+        val nowMs = 1_750_000_000_000L
+        val futureKickoffMs = nowMs + 3_600_000L
+        val wonMatch = SportMatch(
+            id = "m_won",
+            homeTeam = "Arsenal",
+            awayTeam = "Chelsea",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 2.0,
+            goalOdds = 1.9,
+            status = "finished",
+            homeScore = 2L,
+            awayScore = 0L
+        )
+        val pendingFutureMatch = SportMatch(
+            id = "m_future",
+            homeTeam = "Barcelona",
+            awayTeam = "Sevilla",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 1.95,
+            goalOdds = 1.90,
+            status = "open",
+            kickoffAtMs = futureKickoffMs
+        )
+        val order = BetOrder(
+            id = "co_1",
+            orderType = "parlay",
+            selections = listOf("Arsenal (-0.5)", "Barcelona (-0.5)"),
+            matchIds = listOf("m_won", "m_future"),
+            pickKeys = listOf("home", "home"),
+            stakeKs = 10_000L,
+            multiplier = 3.9,
+            potentialPayoutKs = 39_000L,
+            status = "accepted"
+        )
+        val cfg = com.example.data.model.BettingConfig(cashOutEnabled = true, cashOutMarginPct = 10.0)
+        val quote = com.example.data.betting.CashOutCalculator.evaluateQuote(
+            order = order,
+            matchesById = mapOf("m_won" to wonMatch, "m_future" to pendingFutureMatch),
+            bettingConfig = cfg,
+            nowMs = nowMs
+        )
+        assertTrue(quote.eligible)
+        assertEquals(18_000L, quote.payoutKs)
+        assertEquals(1, quote.wonLegCount)
+        assertEquals(1, quote.pendingLegCount)
+
+        val disabledQuote = com.example.data.betting.CashOutCalculator.evaluateQuote(
+            order = order,
+            matchesById = mapOf("m_won" to wonMatch, "m_future" to pendingFutureMatch),
+            bettingConfig = cfg.copy(cashOutEnabled = false),
+            nowMs = nowMs
+        )
+        assertFalse(disabledQuote.eligible)
+
+        val liveStartedMatch = pendingFutureMatch.copy(kickoffAtMs = nowMs - 60_000L)
+        val blockedLiveQuote = com.example.data.betting.CashOutCalculator.evaluateQuote(
+            order = order,
+            matchesById = mapOf("m_won" to wonMatch, "m_future" to liveStartedMatch),
+            bettingConfig = cfg,
+            nowMs = nowMs
+        )
+        assertFalse(blockedLiveQuote.eligible)
+    }
+
+    @Test
+    fun referralConfig_pointsForCompletedCount_progressesThroughThreeTiers() {
+        val cfg = com.example.data.model.ReferralConfig(
+            welcomeBonusPoints = 50L,
+            tierPoints = listOf(100L, 150L, 250L),
+            minDepositKs = 5_000L
+        )
+        assertEquals(100L, cfg.pointsForCompletedCount(0))
+        assertEquals(100L, cfg.pointsForCompletedCount(3))
+        assertEquals(150L, cfg.pointsForCompletedCount(4))
+        assertEquals(150L, cfg.pointsForCompletedCount(9))
+        assertEquals(250L, cfg.pointsForCompletedCount(10))
+        assertEquals(250L, cfg.pointsForCompletedCount(25))
+    }
 }
+

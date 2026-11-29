@@ -20,6 +20,10 @@ sealed interface AutoSettleDecision {
     data object NotReady : AutoSettleDecision
 }
 
+enum class LegOutcome {
+    WON, HALF_WON, PUSH, HALF_LOST, LOST, PENDING
+}
+
 data class AutoSettleSummary(
     val settledCount: Int = 0,
     val wonCount: Int = 0,
@@ -163,6 +167,31 @@ object AutoSettleEngine {
         }
     }
 
+    fun evaluateLegOutcome(
+        pickKey: String?,
+        selection: String,
+        match: SportMatch?
+    ): LegOutcome {
+        if (match == null || match.status != "finished") return LegOutcome.PENDING
+        val pickSide = resolvePickSide(pickKey, selection, match) ?: return LegOutcome.PENDING
+        val ratio = when (pickSide) {
+            "w1" -> if (match.homeScore > match.awayScore) 1.0 else -1.0
+            "draw" -> if (match.homeScore == match.awayScore) 1.0 else -1.0
+            "w2" -> if (match.awayScore > match.homeScore) 1.0 else -1.0
+            "home", "away" -> evaluateHandicapLeg(match, pickSide)
+            "over", "under" -> evaluateGoalLineLeg(match, pickSide)
+            else -> null
+        } ?: return LegOutcome.PENDING
+
+        return when {
+            ratio >= 0.999 -> LegOutcome.WON
+            ratio > 0.001 -> LegOutcome.HALF_WON
+            ratio in -0.001..0.001 -> LegOutcome.PUSH
+            ratio > -0.999 -> LegOutcome.HALF_LOST
+            else -> LegOutcome.LOST
+        }
+    }
+
     private fun evaluateSports(
         order: BetOrder,
         matchesById: Map<String, SportMatch>
@@ -172,15 +201,23 @@ object AutoSettleEngine {
 
         var combinedReturnFactor = 1.0
         var hasLoss = false
+        var hasUnfinishedLeg = false
+        val finishedLossSummaries = mutableListOf<String>()
         val legSummaries = mutableListOf<String>()
 
         for (i in order.selections.indices) {
             val matchId = order.matchIds[i]
-            val match = matchesById[matchId] ?: return AutoSettleDecision.NotReady
-            if (match.status != "finished") return AutoSettleDecision.NotReady
+            val match = matchesById[matchId]
+            if (match == null || match.status != "finished") {
+                hasUnfinishedLeg = true
+                continue
+            }
 
             val pickSide = resolvePickSide(order.pickKeys.getOrNull(i), order.selections[i], match)
-                ?: return AutoSettleDecision.NotReady
+            if (pickSide == null) {
+                hasUnfinishedLeg = true
+                continue
+            }
 
             val legScoreRatio = when (pickSide) {
                 "w1" -> if (match.homeScore > match.awayScore) 1.0 else -1.0
@@ -189,25 +226,30 @@ object AutoSettleEngine {
                 "home", "away" -> evaluateHandicapLeg(match, pickSide)
                 "over", "under" -> evaluateGoalLineLeg(match, pickSide)
                 else -> null
-            } ?: return AutoSettleDecision.NotReady
+            }
+            if (legScoreRatio == null) {
+                hasUnfinishedLeg = true
+                continue
+            }
 
-            val legOdds = when (pickSide) {
-                "w1" -> match.win1Odds
-                "draw" -> match.drawOdds
-                "w2" -> match.win2Odds
-                "over" -> if (match.boardSource == "one_express") match.overOdds else match.goalOdds
-                "under" -> if (match.boardSource == "one_express") match.underOdds else match.goalOdds
-                "home", "away" -> match.bodyOdds
-                else -> match.goalOdds
-            }.coerceAtLeast(1.0)
-
-            legSummaries.add("${match.homeTeam} ${match.homeScore}-${match.awayScore} ${match.awayTeam}")
+            val scoreTag = "${match.homeTeam} ${match.homeScore}-${match.awayScore} ${match.awayTeam}"
+            legSummaries.add(scoreTag)
 
             if (legScoreRatio <= -0.999) {
                 hasLoss = true
+                finishedLossSummaries.add(scoreTag)
                 combinedReturnFactor = 0.0
                 break
             } else {
+                val legOdds = when (pickSide) {
+                    "w1" -> match.win1Odds
+                    "draw" -> match.drawOdds
+                    "w2" -> match.win2Odds
+                    "over" -> if (match.boardSource == "one_express") match.overOdds else match.goalOdds
+                    "under" -> if (match.boardSource == "one_express") match.underOdds else match.goalOdds
+                    "home", "away" -> match.bodyOdds
+                    else -> match.goalOdds
+                }.coerceAtLeast(1.0)
                 // Convert leg score ratio (-1..+1) into cash return multiplier
                 // +1.0 -> legOdds, +0.5 -> 1 + (legOdds - 1)*0.5, 0.0 -> 1.0, -0.5 -> 0.5
                 val legReturnMult = if (legScoreRatio >= 0.0) {
@@ -219,9 +261,20 @@ object AutoSettleEngine {
             }
         }
 
+        if (hasLoss) {
+            val lossTag = (if (finishedLossSummaries.isNotEmpty()) finishedLossSummaries else legSummaries)
+                .joinToString(", ")
+                .take(110)
+            return AutoSettleDecision.Loss("အလိုအလျောက် စာရင်းပိတ် ($lossTag)")
+        }
+
+        if (hasUnfinishedLeg) {
+            return AutoSettleDecision.NotReady
+        }
+
         val summaryTag = legSummaries.joinToString(", ").take(110)
 
-        if (hasLoss || combinedReturnFactor <= 0.001) {
+        if (combinedReturnFactor <= 0.001) {
             return AutoSettleDecision.Loss("အလိုအလျောက် စာရင်းပိတ် ($summaryTag)")
         }
 

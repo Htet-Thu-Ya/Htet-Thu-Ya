@@ -1,11 +1,17 @@
 package com.example.ui
 
 import android.content.Context
+import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.audio.VoiceNoteAudioManager
+import com.example.data.audio.VoiceNotePlaybackState
 import com.example.data.betting.AutoSettleSummary
+import com.example.data.betting.CashOutCalculator
+import com.example.data.betting.CashOutQuote
+import com.example.data.call.CallRingtoneController
 import com.example.data.call.WebRtcCallManager
 import com.example.data.model.ActiveCallUiState
 import com.example.data.model.AdminInvite
@@ -24,6 +30,7 @@ import com.example.data.model.CallSession
 import com.example.data.model.DirectChatMessage
 import com.example.data.model.GitHubReleaseInfo
 import com.example.data.model.GroupChatMessage
+import com.example.data.model.H2HMatchSummary
 import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.Live2DStatus
@@ -37,6 +44,8 @@ import com.example.data.model.MiniGameControlConfig
 import com.example.data.model.MiniGameRound
 import com.example.data.model.OneXBetOddsSpec
 import com.example.data.model.PaymentAccount
+import com.example.data.model.ReferralConfig
+import com.example.data.model.ReferralRecord
 import com.example.data.model.SecurityConfig
 import com.example.data.model.SportMatch
 import com.example.data.model.SupportAgentProfile
@@ -46,7 +55,10 @@ import com.example.data.model.UserAccount
 import com.example.data.model.WalletConfig
 import com.example.data.model.WalletRequest
 import com.example.data.network.FootballFeedService
+import com.example.data.network.H2HMatchAnalyzer
 import com.example.data.notifications.ChatNotificationHelper
+import com.example.data.notifications.NotificationChannelSettings
+import com.example.data.notifications.NotificationPreferencesStore
 import com.example.data.repository.HtetThuYaRepository
 import com.example.data.util.MyanmarTimeUtil
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -91,7 +103,26 @@ class MainViewModel(
 ) : ViewModel() {
 
     private val callManager: WebRtcCallManager? = appContext?.let { WebRtcCallManager(it) }
+    val voiceNoteAudioManager: VoiceNoteAudioManager? = appContext?.let { VoiceNoteAudioManager(it) }
+    private val ringtoneController: CallRingtoneController? = appContext?.let { CallRingtoneController(it) }
+    private val notificationPrefsStore: NotificationPreferencesStore? = appContext?.let { NotificationPreferencesStore(it) }
+    private val h2hAnalyzer = H2HMatchAnalyzer()
     private val sessionStartedAtMs: Long = System.currentTimeMillis()
+
+    val notificationSettings: StateFlow<NotificationChannelSettings> =
+        notificationPrefsStore?.settings ?: MutableStateFlow(NotificationChannelSettings()).asStateFlow()
+
+    val isVoiceNoteRecording: StateFlow<Boolean> =
+        voiceNoteAudioManager?.isRecording ?: MutableStateFlow(false).asStateFlow()
+
+    val voiceNoteRecordingSec: StateFlow<Int> =
+        voiceNoteAudioManager?.recordingSeconds ?: MutableStateFlow(0).asStateFlow()
+
+    val voiceNotePlayback: StateFlow<VoiceNotePlaybackState> =
+        voiceNoteAudioManager?.playbackState ?: MutableStateFlow(VoiceNotePlaybackState()).asStateFlow()
+
+    private val _h2hSummary = MutableStateFlow<UiState<H2HMatchSummary>?>(null)
+    val h2hSummary: StateFlow<UiState<H2HMatchSummary>?> = _h2hSummary.asStateFlow()
 
     private val _isAdminMode = MutableStateFlow(false)
     val isAdminMode: StateFlow<Boolean> = _isAdminMode.asStateFlow()
@@ -276,6 +307,25 @@ class MainViewModel(
             if (isPureCancellation(error)) throw error
             Log.w(TAG, "Lottery calendar stream error", error)
             emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val referralConfig: StateFlow<ReferralConfig> = repository.observeReferralConfig(currentUserId)
+        .catch { error ->
+            if (isPureCancellation(error)) throw error
+            Log.w(TAG, "Referral config stream error", error)
+            emit(ReferralConfig())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), ReferralConfig())
+
+    val referrals: StateFlow<List<ReferralRecord>> = isAdmin
+        .flatMapLatest { admin ->
+            repository.observeReferrals(currentUserId, isAdminViewer = admin)
+                .catch { error ->
+                    if (isPureCancellation(error)) throw error
+                    Log.w(TAG, "Referrals stream error", error)
+                    emit(emptyList())
+                }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
@@ -549,6 +599,14 @@ class MainViewModel(
     private var initialAdminDirectWarmupDone = false
     private var initialGroupWarmupDone = false
 
+    private val seenWalletNotiKeys = mutableSetOf<String>()
+    private var initialUserWalletWarmupDone = false
+    private var initialAdminWalletWarmupDone = false
+
+    private val seenOrderStatusKeys = mutableMapOf<String, String>()
+    private var initialOrdersWarmupDone = false
+    private var lastRingingCallId: String? = null
+
     private val callSessionsStream: Flow<List<CallSession>> = isAdmin
         .flatMapLatest { admin ->
             val flow = if (admin) {
@@ -583,7 +641,8 @@ class MainViewModel(
             val result = repository.ensureUserInitialized(
                 userId = currentUserId,
                 rawDisplayName = displayName,
-                rawEmail = currentUserEmail ?: ""
+                rawEmail = currentUserEmail ?: "",
+                deviceIdHash = getDeviceHash()
             )
             result.onFailure { err ->
                 _events.emit(err.localizedMessage ?: "Account setup error")
@@ -603,16 +662,17 @@ class MainViewModel(
                 val today = feedService.todayDateIso()
                 val canManageBoard = currentAdminPermissions.value.canManageBoard
                 if (!canManageBoard) return@collect
+                val noLeaguesSelected = FootballFeedService.hasNoLeaguesSentinel(cfg.allowedLeagues)
 
                 if (!autoSyncedSession) {
                     autoSyncedSession = true
-                    if (cfg.autoSyncDailyMatches && cfg.lastSyncedDate != today) {
+                    if (cfg.autoSyncDailyMatches && cfg.lastSyncedDate != today && !noLeaguesSelected) {
                         repository.syncDailyMatchesFromFeed(feedService, listOf(0, 1), cfg)
                     } else if (cfg.autoSyncLiveResults) {
                         repository.syncLiveMatchResults(feedService)
                     }
                 }
-                if (!autoSyncedOneExpressSession && cfg.autoSyncOneExpress) {
+                if (!autoSyncedOneExpressSession && cfg.autoSyncOneExpress && !noLeaguesSelected) {
                     autoSyncedOneExpressSession = true
                     val hasOneExpressBoard = loadedMatches.any {
                         it.boardSource == "one_express" && (it.matchDate == today || it.status == "open")
@@ -628,7 +688,7 @@ class MainViewModel(
                         repository.syncBoardMatchesFromFeed("one_express", feedService, listOf(0, 1), cfg)
                     }
                 }
-                if (!autoSyncedFiveFiveFiveSession && cfg.autoSyncFiveFiveFive) {
+                if (!autoSyncedFiveFiveFiveSession && cfg.autoSyncFiveFiveFive && !noLeaguesSelected) {
                     autoSyncedFiveFiveFiveSession = true
                     val has555Board = loadedMatches.any {
                         it.boardSource == "five_five_five" && (it.matchDate == today || it.status == "open")
@@ -656,6 +716,7 @@ class MainViewModel(
                 kotlinx.coroutines.delay(180_000L)
                 if (isAdmin.value && currentAdminPermissions.value.canManageBoard && boardConfig.value.autoSyncLiveResults) {
                     repository.syncLiveMatchResults(feedService)
+                    repository.reconcileStaleMatches(feedService)
                 }
                 if (isAdmin.value && bettingConfig.value.autoSettleOrders && currentAdminPermissions.value.canManageOrders) {
                     repository.autoSettleFinishedOrders(
@@ -667,7 +728,7 @@ class MainViewModel(
             }
         }
 
-        // Chatbox local notification watchers
+        // Chat, Wallet, Order & Incoming Call notification + continuous ringtone watchers
         if (appContext != null) {
             ChatNotificationHelper.ensureChannel(appContext)
             viewModelScope.launch {
@@ -684,7 +745,8 @@ class MainViewModel(
                                     context = appContext,
                                     title = "${msg.senderName} • Admin",
                                     body = msg.text,
-                                    notificationId = msg.id.hashCode()
+                                    notificationId = msg.id.hashCode(),
+                                    settings = notificationSettings.value
                                 )
                             }
                         }
@@ -706,7 +768,8 @@ class MainViewModel(
                                     context = appContext,
                                     title = "Customer: ${msg.senderName}",
                                     body = msg.text,
-                                    notificationId = ("adm_" + msg.id).hashCode()
+                                    notificationId = ("adm_" + msg.id).hashCode(),
+                                    settings = notificationSettings.value
                                 )
                             }
                         }
@@ -728,10 +791,116 @@ class MainViewModel(
                                     context = appContext,
                                     title = "Group Chat • $prefix",
                                     body = msg.text,
-                                    notificationId = ("gm_" + msg.id).hashCode()
+                                    notificationId = ("gm_" + msg.id).hashCode(),
+                                    settings = notificationSettings.value
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // Wallet request notification watcher (Customer & Admin)
+            viewModelScope.launch {
+                userWalletRequests.collect { state ->
+                    val list = (state as? UiState.Success)?.data ?: return@collect
+                    if (!initialUserWalletWarmupDone) {
+                        list.forEach { seenWalletNotiKeys.add("uw_${it.id}_${it.status}") }
+                        initialUserWalletWarmupDone = true
+                    } else {
+                        list.forEach { req ->
+                            val key = "uw_${req.id}_${req.status}"
+                            if (seenWalletNotiKeys.add(key) && req.status in listOf("approved", "rejected")) {
+                                val typeLabel = if (req.requestType == "topup") "ငွေသွင်း" else "ငွေထုတ်"
+                                val stLabel = if (req.status == "approved") "အတည်ပြုပြီးပါပြီ" else "ပယ်ဖျက်ခံရပါသည်"
+                                ChatNotificationHelper.showWalletNotification(
+                                    context = appContext,
+                                    title = "$typeLabel $stLabel",
+                                    body = "${req.amountKs} Ks (${req.channel}) • ${req.adminNote.ifBlank { stLabel }}",
+                                    notificationId = key.hashCode(),
+                                    settings = notificationSettings.value
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            viewModelScope.launch {
+                allWalletRequests.collect { state ->
+                    if (!isAdmin.value) return@collect
+                    val list = (state as? UiState.Success)?.data ?: return@collect
+                    if (!initialAdminWalletWarmupDone) {
+                        list.forEach { seenWalletNotiKeys.add("aw_${it.id}_${it.status}") }
+                        initialAdminWalletWarmupDone = true
+                    } else {
+                        list.forEach { req ->
+                            val key = "aw_${req.id}_${req.status}"
+                            if (seenWalletNotiKeys.add(key) && (req.status == "pending" || (isOwnerAdmin.value && req.status == "awaiting_main_approval"))) {
+                                val typeLabel = if (req.requestType == "topup") "ငွေသွင်းတောင်းဆိုမှု" else "ငွေထုတ်တောင်းဆိုမှု"
+                                ChatNotificationHelper.showWalletNotification(
+                                    context = appContext,
+                                    title = "$typeLabel အသစ် (${req.customerName})",
+                                    body = "${req.amountKs} Ks • ${req.channel}",
+                                    notificationId = key.hashCode(),
+                                    settings = notificationSettings.value
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Order settlement notification watcher (Customer)
+            viewModelScope.launch {
+                userOrders.collect { state ->
+                    val list = (state as? UiState.Success)?.data ?: return@collect
+                    if (!initialOrdersWarmupDone) {
+                        list.forEach { seenOrderStatusKeys[it.id] = it.status }
+                        initialOrdersWarmupDone = true
+                    } else {
+                        list.forEach { ord ->
+                            val prev = seenOrderStatusKeys.put(ord.id, ord.status)
+                            if (prev != null && prev != ord.status && ord.status in listOf("won", "lost", "rejected")) {
+                                val statusText = when (ord.status) {
+                                    "won" -> "အနိုင်ရ (+${ord.actualPayoutKs} Ks)"
+                                    "lost" -> "ရှုံး"
+                                    else -> "ပယ်ဖျက် (ငွေပြန်အမ်းပြီး)"
+                                }
+                                ChatNotificationHelper.showOrderNotification(
+                                    context = appContext,
+                                    title = "ဘောင်ချာ #LTY-${ord.id.takeLast(6).uppercase()} • $statusText",
+                                    body = ord.selections.take(2).joinToString(" • ").ifBlank { ord.drawRound },
+                                    notificationId = ("ord_${ord.id}_${ord.status}").hashCode(),
+                                    settings = notificationSettings.value
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Incoming call notification + continuous ringtone watcher
+            viewModelScope.launch {
+                incomingCall.collect { call ->
+                    if (call != null) {
+                        if (lastRingingCallId != call.id) {
+                            lastRingingCallId = call.id
+                            val prefs = notificationSettings.value
+                            ringtoneController?.startIncomingRing(
+                                playSound = prefs.callsNotiEnabled && prefs.callsSoundEnabled,
+                                vibrate = prefs.callsNotiEnabled
+                            )
+                            ChatNotificationHelper.showIncomingCallNotification(
+                                context = appContext,
+                                title = "📞 ဖုန်းအဝင် (${call.callerName})",
+                                body = "လိုတရ Voice Call ခေါ်ဆိုနေပါသည်",
+                                notificationId = ("call_${call.id}").hashCode(),
+                                settings = prefs
+                            )
+                        }
+                    } else {
+                        lastRingingCallId = null
+                        ringtoneController?.stopIncomingRing()
                     }
                 }
             }
@@ -813,10 +982,37 @@ class MainViewModel(
         _appLanguage.value = lang
     }
 
-    fun updateOnlinePresence(isOnline: Boolean) {
+    fun updateNotificationSettings(transform: (NotificationChannelSettings) -> NotificationChannelSettings) {
+        notificationPrefsStore?.update(transform)
+    }
+
+    fun updateOnlinePresence(
+        isOnline: Boolean,
+        activityStatus: String? = null,
+        activityLabel: String? = null
+    ) {
         viewModelScope.launch {
-            repository.updateOnlinePresence(isOnline)
+            repository.updateOnlinePresence(isOnline, activityStatus, activityLabel)
         }
+    }
+
+    fun updateActivityPresence(activityStatus: String, activityLabel: String) {
+        viewModelScope.launch {
+            repository.updateOnlinePresence(
+                isOnline = true,
+                activityStatus = activityStatus,
+                currentActivityLabel = activityLabel
+            )
+        }
+    }
+
+    private fun getDeviceHash(): String {
+        val androidId = appContext?.let { ctx ->
+            runCatching {
+                Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull()
+        }.orEmpty().ifBlank { "fallback_$currentUserId" }
+        return sha256("lotaya_dev_$androidId")
     }
 
     fun updateCustomerSecurityPin(rawPin: String, onSuccess: () -> Unit = {}) {
@@ -933,7 +1129,8 @@ class MainViewModel(
                 repository.ensureUserInitialized(
                     userId = currentUserId,
                     rawDisplayName = displayName,
-                    rawEmail = currentUserEmail ?: ""
+                    rawEmail = currentUserEmail ?: "",
+                    deviceIdHash = getDeviceHash()
                 )
                 val feedRes = feedService.fetchFixturesForDays(
                     dayOffsets = listOf(-1, 0, 1),
@@ -1070,7 +1267,31 @@ class MainViewModel(
                 }
             }
         }
-        val autoAcc = bettingConfig.value.autoAcceptOrders
+        val bCfg = bettingConfig.value
+        if (orderType == "parlay") {
+            val legCount = matchIds.size.coerceAtLeast(selections.size)
+            if (legCount < bCfg.minParlayLegs) {
+                emitMessage("မောင်းအနည်းဆုံး ${bCfg.minParlayLegs} ပွဲ ရွေးချယ်ရပါမည်")
+                return
+            }
+            if (legCount > bCfg.maxParlayLegs) {
+                emitMessage("မောင်းအများဆုံး ${bCfg.maxParlayLegs} ပွဲသာ ရွေးချယ်နိုင်ပါသည်")
+                return
+            }
+            if (stakeKs < bCfg.minParlayStakeKs) {
+                emitMessage("မောင်းအနည်းဆုံး လောင်းငွေ ${bCfg.minParlayStakeKs} Ks ဖြစ်ပါသည်")
+                return
+            }
+            if (stakeKs > bCfg.maxParlayStakeKs) {
+                emitMessage("မောင်းအများဆုံး လောင်းငွေ ${bCfg.maxParlayStakeKs} Ks ထက် မကျော်ရပါ")
+                return
+            }
+        }
+        val autoAcc = if (isLotteryOrder) {
+            lottery2D3DConfig.value.autoAcceptLotteryOrders || bCfg.autoAcceptOrders
+        } else {
+            bCfg.autoAcceptOrders
+        }
         val successMsg = if (autoAcc) {
             "အော်ဒါတင်ပြီး အလိုအလျောက် လက်ခံအတည်ပြုပြီးပါပြီ"
         } else {
@@ -1090,11 +1311,81 @@ class MainViewModel(
                 autoAccept = autoAcc,
                 matchKickoffMs = effectiveKickoffMs,
                 scanAtMs = effectiveScanAtMs,
-                matchKickoffText = matchKickoffText
+                matchKickoffText = matchKickoffText,
+                bettingConfig = bCfg,
+                lotteryConfig = lottery2D3DConfig.value
             )
             if (res.isSuccess) onSuccess()
             res.map { }
         }
+    }
+
+    fun evaluateCashOutQuote(order: BetOrder): CashOutQuote {
+        val loadedMatches = (matches.value as? UiState.Success)?.data.orEmpty().associateBy { it.id }
+        return CashOutCalculator.evaluateQuote(order, loadedMatches, bettingConfig.value)
+    }
+
+    fun cashOutParlayOrder(order: BetOrder, onSuccess: () -> Unit = {}) {
+        val quote = evaluateCashOutQuote(order)
+        if (!quote.eligible) {
+            emitMessage(quote.reason.ifBlank { "Cash Out လုပ်၍မရသေးပါ" })
+            return
+        }
+        runAction("Cash Out ငွေ (+${quote.payoutKs} Ks) ထုတ်ယူပြီးပါပြီ") {
+            val res = repository.cashOutParlayOrder(order, quote)
+            if (res.isSuccess) onSuccess()
+            res
+        }
+    }
+
+    fun fetchH2HForMatch(match: SportMatch) {
+        viewModelScope.launch {
+            _h2hSummary.value = UiState.Loading
+            try {
+                val localMatches = (matches.value as? UiState.Success)?.data.orEmpty()
+                val summary = h2hAnalyzer.fetchH2HAndForm(match, localMatches)
+                _h2hSummary.value = UiState.Success(summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _h2hSummary.value = UiState.Error(e.localizedMessage ?: "H2H ဒေတာ ဆွဲယူ၍မရပါ")
+            }
+        }
+    }
+
+    fun clearH2HSummary() {
+        _h2hSummary.value = null
+    }
+
+    fun redeemReferralCode(rawCode: String, onSuccess: () -> Unit = {}) {
+        val clean = rawCode.trim()
+        if (clean.length < 3) {
+            emitMessage("မိတ်ဆက် Code မှန်ကန်စွာ ထည့်သွင်းပါ")
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val name = (userAccount.value as? UiState.Success)?.data?.displayName ?: displayName
+                val res = repository.redeemReferralCode(clean, name, getDeviceHash())
+                res.onSuccess { code ->
+                    _events.emit("မိတ်ဆက် Code ($code) ချိတ်ဆက်ပြီးပါပြီ! ပထမဆုံး ငွေသွင်းအတည်ပြုပြီးပါက ဆုကြေးပွိုင့် ရရှိပါမည်")
+                    onSuccess()
+                }.onFailure { err ->
+                    _events.emit(err.localizedMessage ?: "မိတ်ဆက် Code ချိတ်ဆက်မှု မအောင်မြင်ပါ")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveReferralConfig(config: ReferralConfig) = runAction("သူငယ်ချင်းမိတ်ဆက် ဆုကြေးစနစ် သိမ်းဆည်းပြီးပါပြီ") {
+        val res = repository.saveReferralConfig(config)
+        if (res.isSuccess) {
+            logAuditAsync("Updated referral config", "settings", "referral_config", "", "MinDep=${config.minDepositKs}, Welcome=${config.welcomeBonusPoints}")
+        }
+        res
     }
 
     private fun todayStartEpochSec(): Long {
@@ -1472,6 +1763,9 @@ class MainViewModel(
         channel: String,
         referenceNote: String,
         receiptImageBase64: String = "",
+        targetAdminId: String = "",
+        targetAdminName: String = "",
+        paymentAccountId: String = "",
         onSuccess: () -> Unit = {}
     ) {
         val acc = (userAccount.value as? UiState.Success)?.data
@@ -1488,7 +1782,10 @@ class MainViewModel(
                 channel = channel,
                 referenceNote = referenceNote,
                 walletConfig = walletConfig.value,
-                receiptImageBase64 = receiptImageBase64
+                receiptImageBase64 = receiptImageBase64,
+                targetAdminId = targetAdminId,
+                targetAdminName = targetAdminName,
+                paymentAccountId = paymentAccountId
             )
             if (res.isSuccess) onSuccess()
             res
@@ -1559,7 +1856,13 @@ class MainViewModel(
         res
     }
 
-    fun processWalletRequest(req: WalletRequest, approve: Boolean, adminNote: String) {
+    fun processWalletRequest(
+        req: WalletRequest,
+        approve: Boolean,
+        adminNote: String,
+        overrideTargetAdminId: String = "",
+        overrideTargetAdminName: String = ""
+    ) {
         val isOwner = isOwnerAdmin.value
         val threshold = systemGameConfig.value.dualApprovalThresholdKs
         val willBeDual = approve && !isOwner && req.status == "pending" && req.requestType == "withdraw" && threshold > 0L && req.amountKs >= threshold
@@ -1575,7 +1878,9 @@ class MainViewModel(
                 adminNote = adminNote,
                 walletConfig = walletConfig.value,
                 isOwner = isOwner,
-                dualApprovalThresholdKs = threshold
+                dualApprovalThresholdKs = threshold,
+                overrideTargetAdminId = overrideTargetAdminId,
+                overrideTargetAdminName = overrideTargetAdminName
             )
             if (res.isSuccess) {
                 val act = when {
@@ -1604,11 +1909,32 @@ class MainViewModel(
         winCommissionPercent: Double,
         winCommissionBasis: String,
         autoSettleOrders: Boolean,
-        autoAcceptOrders: Boolean = bettingConfig.value.autoAcceptOrders
-    ) = runAction("အနိုင်အကောက် (%) နှင့် အလိုအလျောက်စနစ် သိမ်းဆည်းပြီးပါပြီ") {
-        val res = repository.saveBettingConfig(winCommissionPercent, winCommissionBasis, autoSettleOrders, autoAcceptOrders)
+        autoAcceptOrders: Boolean = bettingConfig.value.autoAcceptOrders,
+        minParlayLegs: Int = bettingConfig.value.minParlayLegs,
+        maxParlayLegs: Int = bettingConfig.value.maxParlayLegs,
+        minParlayStakeKs: Long = bettingConfig.value.minParlayStakeKs,
+        maxParlayStakeKs: Long = bettingConfig.value.maxParlayStakeKs,
+        maxParlayPayoutKs: Long = bettingConfig.value.maxParlayPayoutKs,
+        parlayCommissionByLegs: Map<String, Double> = bettingConfig.value.parlayCommissionByLegs,
+        cashOutEnabled: Boolean = bettingConfig.value.cashOutEnabled,
+        cashOutMarginPct: Double = bettingConfig.value.cashOutMarginPct
+    ) = runAction("အနိုင်အကောက် (%) နှင့် မောင်းစည်းကမ်းချက်များ သိမ်းဆည်းပြီးပါပြီ") {
+        val res = repository.saveBettingConfig(
+            winCommissionPercent = winCommissionPercent,
+            winCommissionBasis = winCommissionBasis,
+            autoSettleOrders = autoSettleOrders,
+            autoAcceptOrders = autoAcceptOrders,
+            minParlayLegs = minParlayLegs,
+            maxParlayLegs = maxParlayLegs,
+            minParlayStakeKs = minParlayStakeKs,
+            maxParlayStakeKs = maxParlayStakeKs,
+            maxParlayPayoutKs = maxParlayPayoutKs,
+            parlayCommissionByLegs = parlayCommissionByLegs,
+            cashOutEnabled = cashOutEnabled,
+            cashOutMarginPct = cashOutMarginPct
+        )
         if (res.isSuccess) {
-            logAuditAsync("Updated betting config", "settings", "betting_config", "", "$winCommissionPercent% ($winCommissionBasis), AutoAccept=$autoAcceptOrders")
+            logAuditAsync("Updated betting config", "settings", "betting_config", "", "$winCommissionPercent% ($winCommissionBasis), Legs $minParlayLegs-$maxParlayLegs, CashOut=$cashOutEnabled")
         }
         res
     }
@@ -1622,7 +1948,15 @@ class MainViewModel(
             winCommissionPercent = cur.winCommissionPercent,
             winCommissionBasis = cur.winCommissionBasis,
             autoSettleOrders = cur.autoSettleOrders,
-            autoAcceptOrders = enabled
+            autoAcceptOrders = enabled,
+            minParlayLegs = cur.minParlayLegs,
+            maxParlayLegs = cur.maxParlayLegs,
+            minParlayStakeKs = cur.minParlayStakeKs,
+            maxParlayStakeKs = cur.maxParlayStakeKs,
+            maxParlayPayoutKs = cur.maxParlayPayoutKs,
+            parlayCommissionByLegs = cur.parlayCommissionByLegs,
+            cashOutEnabled = cur.cashOutEnabled,
+            cashOutMarginPct = cur.cashOutMarginPct
         )
         if (res.isSuccess) {
             logAuditAsync("Toggled auto-accept orders", "settings", "betting_config", "", "AutoAccept=$enabled")
@@ -1829,7 +2163,8 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess && enabled) {
             repository.syncDailyMatchesFromFeed(feedService, listOf(0, 1), cur.copy(autoSyncDailyMatches = true))
@@ -1853,10 +2188,12 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess && enabled) {
             repository.syncLiveMatchResults(feedService)
+            repository.reconcileStaleMatches(feedService)
         }
         res
     }
@@ -1877,7 +2214,8 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess && enabled) {
             repository.syncBoardMatchesFromFeed("one_express", feedService, listOf(0, 1), cur.copy(autoSyncOneExpress = true))
@@ -1901,7 +2239,8 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess && enabled) {
             repository.syncBoardMatchesFromFeed("five_five_five", feedService, listOf(0, 1), cur.copy(autoSyncFiveFiveFive = true))
@@ -1923,12 +2262,14 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess) {
             logAuditAsync("Updated allowed leagues", "board", "board_config", "", "${leagues.size} leagues")
-            if (leagues.isNotEmpty()) {
-                val allowedLower = leagues.map { it.trim().lowercase(java.util.Locale.US) }.filter { it.isNotBlank() }.toSet()
+            val effectiveLeagues = FootballFeedService.resolveEffectiveAllowedLeagues(leagues)
+            if (!FootballFeedService.hasNoLeaguesSentinel(leagues) && effectiveLeagues.isNotEmpty()) {
+                val allowedLower = effectiveLeagues.map { it.trim().lowercase(java.util.Locale.US) }.filter { it.isNotBlank() }.toSet()
                 val loaded = (matches.value as? UiState.Success)?.data.orEmpty()
                 val hasStandard = loaded.any {
                     (it.boardSource.isBlank() || it.boardSource == "standard") &&
@@ -1980,6 +2321,8 @@ class MainViewModel(
         else "$dateIso ရက်စွဲပွဲစဉ်များသာ ပြသရန် သတ်မှတ်ပြီးပါပြီ"
     ) {
         val cur = boardConfig.value
+        val cleanSingle = dateIso.trim()
+        val updatedDates = if (cleanSingle.isBlank()) emptyList() else listOf(cleanSingle)
         repository.saveBoardConfig(
             autoSyncDailyMatches = cur.autoSyncDailyMatches,
             autoSyncLiveResults = cur.autoSyncLiveResults,
@@ -1991,7 +2334,30 @@ class MainViewModel(
             googleSheetEditUrl = cur.googleSheetEditUrl,
             googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
             autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = dateIso.trim()
+            activeMatchDateFilter = cleanSingle,
+            activeMatchDates = updatedDates
+        )
+    }
+
+    fun saveActiveMatchDates(dates: List<String>) = runAction(
+        if (dates.isEmpty()) "ရက်စွဲအားလုံး (MMT) ပြသရန် ပြောင်းလဲပြီးပါပြီ"
+        else "ရွေးချယ်ထားသော ${dates.size} ရက်စာ ပွဲစဉ်များသာ ပြသရန် သတ်မှတ်ပြီးပါပြီ"
+    ) {
+        val cur = boardConfig.value
+        val cleanDates = dates.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        repository.saveBoardConfig(
+            autoSyncDailyMatches = cur.autoSyncDailyMatches,
+            autoSyncLiveResults = cur.autoSyncLiveResults,
+            lastSyncedDate = cur.lastSyncedDate,
+            allowedLeagues = cur.allowedLeagues,
+            autoSyncOneExpress = cur.autoSyncOneExpress,
+            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
+            googleSheetCsvUrl = cur.googleSheetCsvUrl,
+            googleSheetEditUrl = cur.googleSheetEditUrl,
+            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
+            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
+            activeMatchDateFilter = if (cleanDates.size == 1) cleanDates.first() else "",
+            activeMatchDates = cleanDates
         )
     }
 
@@ -2020,7 +2386,8 @@ class MainViewModel(
             googleSheetEditUrl = normalizedEdit,
             googleSheetWebhookUrl = webhookUrl.trim(),
             autoTwoWaySheetSync = autoTwoWaySync,
-            activeMatchDateFilter = cur.activeMatchDateFilter
+            activeMatchDateFilter = cur.activeMatchDateFilter,
+            activeMatchDates = cur.activeMatchDates
         )
         if (res.isSuccess) {
             logAuditAsync("Saved Google Sheet two-way sync URL", "board", "board_config")
@@ -2047,7 +2414,8 @@ class MainViewModel(
                         googleSheetEditUrl = normalizedEdit,
                         googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
                         autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-                        activeMatchDateFilter = cur.activeMatchDateFilter
+                        activeMatchDateFilter = cur.activeMatchDateFilter,
+                        activeMatchDates = cur.activeMatchDates
                     )
                 }
                 val fetchRes = feedService.fetchGoogleSheetCsvMatches(normalizedUrl)
@@ -2260,6 +2628,7 @@ class MainViewModel(
             _busy.value = true
             try {
                 val res = repository.syncLiveMatchResults(feedService)
+                val reconciled = repository.reconcileStaleMatches(feedService).getOrDefault(0)
                 res.onSuccess { updated ->
                     val settledCount = if (bettingConfig.value.autoSettleOrders && currentAdminPermissions.value.canManageOrders) {
                         repository.autoSettleFinishedOrders(
@@ -2268,8 +2637,9 @@ class MainViewModel(
                             live2DStatus = effectiveLive2DStatus.value
                         ).getOrNull()?.settledCount ?: 0
                     } else 0
+                    val totalUpdated = updated + reconciled
                     val msg = buildString {
-                        if (updated > 0) append("တိုက်ရိုက်/ပွဲပြီး ရလဒ် $updated ပွဲ အပ်ဒိတ်လုပ်ပြီးပါပြီ")
+                        if (totalUpdated > 0) append("တိုက်ရိုက်/ပွဲပြီး ရလဒ် $totalUpdated ပွဲ အပ်ဒိတ်လုပ်ပြီးပါပြီ")
                         else append("တိုက်ရိုက်ရလဒ်များ စစ်ဆေးပြီးပါပြီ")
                         if (settledCount > 0) append(" • အော်ဒါ $settledCount ခု အလိုအလျောက် ရှင်းလင်းပြီး")
                     }
@@ -2541,7 +2911,9 @@ class MainViewModel(
         status: String,
         adminNote: String,
         isHidden: Boolean,
-        receiptImageBase64: String? = null
+        receiptImageBase64: String? = null,
+        targetAdminId: String? = null,
+        targetAdminName: String? = null
     ) = runAction("ငွေသွင်း/ထုတ် မှတ်တမ်း ပြင်ဆင်ပြီးပါပြီ") {
         val res = repository.editWalletRequest(
             reqId = reqId,
@@ -2552,7 +2924,9 @@ class MainViewModel(
             status = status,
             adminNote = adminNote,
             isHidden = isHidden,
-            receiptImageBase64 = receiptImageBase64
+            receiptImageBase64 = receiptImageBase64,
+            targetAdminId = targetAdminId,
+            targetAdminName = targetAdminName
         )
         if (res.isSuccess) logAuditAsync("Edited wallet request", "wallet", reqId, "", "$amountKs Ks ($status)")
         res
@@ -2891,6 +3265,35 @@ class MainViewModel(
         }
     }
 
+    fun sendCustomerDirectAudioMessage(audioBase64: String, durationSec: Int) {
+        val name = (userAccount.value as? UiState.Success)?.data?.displayName ?: displayName
+        viewModelScope.launch {
+            repository.sendDirectAudioMessage(currentUserId, name, "customer", audioBase64, durationSec)
+                .onFailure { err -> _events.emit(err.localizedMessage ?: "အသံဖိုင် ပေးပို့မရပါ") }
+        }
+    }
+
+    fun sendAdminDirectAudioMessage(threadUserId: String, audioBase64: String, durationSec: Int) {
+        val adminName = adminMember.value?.displayName?.ifBlank { null } ?: "$displayName (Admin)"
+        viewModelScope.launch {
+            repository.sendDirectAudioMessage(threadUserId, adminName, "admin", audioBase64, durationSec)
+                .onFailure { err -> _events.emit(err.localizedMessage ?: "အသံဖိုင် ပေးပို့မရပါ") }
+        }
+    }
+
+    fun sendGroupAudioMessage(audioBase64: String, durationSec: Int, asAdmin: Boolean = false) {
+        val role = if (asAdmin && isAdmin.value) "admin" else "customer"
+        val senderName = if (role == "admin") {
+            adminMember.value?.displayName?.ifBlank { null } ?: "$displayName (Admin)"
+        } else {
+            (userAccount.value as? UiState.Success)?.data?.displayName ?: displayName
+        }
+        viewModelScope.launch {
+            repository.sendGroupAudioMessage(senderName, role, audioBase64, durationSec)
+                .onFailure { err -> _events.emit(err.localizedMessage ?: "Group အသံဖိုင် ပေးပို့မရပါ") }
+        }
+    }
+
     fun deleteGroupMessage(msgId: String) = runAction("Group မက်ဆေ့ချ် ဖျက်ပြီးပါပြီ") {
         repository.deleteGroupMessage(msgId)
     }
@@ -2905,9 +3308,9 @@ class MainViewModel(
         repository.deleteQualityReview(targetUserId)
     }
 
-    // --- VOICE & VIDEO CALLING ---
+    // --- VOICE-ONLY CALLING ---
 
-    fun startCustomerCallToAdmin(callType: String) {
+    fun startCustomerCallToAdmin(@Suppress("UNUSED_PARAMETER") callType: String = "voice") {
         val myName = (userAccount.value as? UiState.Success)?.data?.displayName?.ifBlank { null } ?: displayName
         startOutgoingCall(
             threadUserId = currentUserId,
@@ -2915,11 +3318,15 @@ class MainViewModel(
             callerRole = "customer",
             peerName = "လိုတရ Admin",
             peerRole = "admin",
-            callType = callType
+            callType = "voice"
         )
     }
 
-    fun startAdminCallToCustomer(customerUid: String, customerName: String, callType: String) {
+    fun startAdminCallToCustomer(
+        customerUid: String,
+        customerName: String,
+        @Suppress("UNUSED_PARAMETER") callType: String = "voice"
+    ) {
         if (!isAdmin.value) {
             emitMessage("Admin ခွင့်ပြုချက် မရှိသေးပါ")
             return
@@ -2931,7 +3338,7 @@ class MainViewModel(
             callerRole = "admin",
             peerName = customerName.ifBlank { "Member" },
             peerRole = "customer",
-            callType = callType
+            callType = "voice"
         )
     }
 
@@ -2941,7 +3348,7 @@ class MainViewModel(
         callerRole: String,
         peerName: String,
         peerRole: String,
-        callType: String
+        @Suppress("UNUSED_PARAMETER") callType: String
     ) {
         val mgr = callManager
         if (mgr == null) {
@@ -2952,8 +3359,10 @@ class MainViewModel(
             emitMessage("ဖုန်းခေါ်ဆိုမှု လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည်")
             return
         }
+        ringtoneController?.stopIncomingRing()
         val callId = "call_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val isVideo = callType == "video"
+        val effectiveCallType = "voice"
+        val isVideo = false
         synchronized(callSyncLock) {
             canSendLocalIce = false
             pendingLocalIceCandidates.clear()
@@ -2963,15 +3372,15 @@ class MainViewModel(
         _activeCall.value = ActiveCallUiState(
             callId = callId,
             threadUserId = threadUserId,
-            callType = callType,
+            callType = effectiveCallType,
             peerName = peerName,
             peerRole = peerRole,
             isOutgoing = true,
             status = "calling",
             isMuted = false,
-            isSpeakerOn = isVideo,
-            isCameraEnabled = isVideo,
-            isFrontCamera = true
+            isSpeakerOn = false,
+            isCameraEnabled = false,
+            isFrontCamera = false
         )
 
         mgr.startSession(
@@ -2987,7 +3396,7 @@ class MainViewModel(
                                 callerName = callerName,
                                 callerRole = callerRole,
                                 calleeName = peerName,
-                                callType = callType,
+                                callType = effectiveCallType,
                                 offerSdp = offerSdp
                             )
                             if (res.isSuccess) {
@@ -3024,7 +3433,8 @@ class MainViewModel(
     fun answerIncomingCall(session: CallSession) {
         val mgr = callManager ?: return
         if (_activeCall.value != null) return
-        val isVideo = session.callType == "video"
+        ringtoneController?.stopIncomingRing()
+        val isVideo = false
         val myName = if (session.callerRole == "customer" && isAdmin.value) {
             adminMember.value?.displayName?.ifBlank { null } ?: "$displayName (Admin)"
         } else {
@@ -3040,15 +3450,15 @@ class MainViewModel(
         _activeCall.value = ActiveCallUiState(
             callId = session.id,
             threadUserId = session.threadUserId,
-            callType = session.callType,
+            callType = "voice",
             peerName = session.callerName.ifBlank { "Member" },
             peerRole = session.callerRole,
             isOutgoing = false,
             status = "connecting",
             isMuted = false,
-            isSpeakerOn = isVideo,
-            isCameraEnabled = isVideo,
-            isFrontCamera = true
+            isSpeakerOn = false,
+            isCameraEnabled = false,
+            isFrontCamera = false
         )
 
         observeActiveCallSignals(session.id, isOutgoing = false)
@@ -3085,6 +3495,7 @@ class MainViewModel(
     }
 
     fun declineIncomingCall(session: CallSession) {
+        ringtoneController?.stopIncomingRing()
         _dismissedCallIds.update { it + session.id }
         viewModelScope.launch {
             repository.updateCallStatus(session.id, "rejected")
@@ -3254,6 +3665,7 @@ class MainViewModel(
     }
 
     private fun cleanupLocalCall(eventMessage: String?) {
+        ringtoneController?.stopIncomingRing()
         callCandidateJobs.forEach { it.cancel() }
         callCandidateJobs.clear()
         synchronized(callSyncLock) {
@@ -3275,6 +3687,8 @@ class MainViewModel(
                 runCatching { repository.updateCallStatus(activeId, "ended") }
             }
         }
+        ringtoneController?.stopIncomingRing()
+        voiceNoteAudioManager?.release()
         callManager?.release()
         super.onCleared()
     }
