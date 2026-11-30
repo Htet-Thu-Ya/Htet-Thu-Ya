@@ -384,6 +384,25 @@ fun EditMatchResultDialog(
         fiveFiveFiveKyay: String?,
         oneXBetOdds: com.example.data.model.OneXBetOddsSpec?,
         matchDate: String
+    ) -> Unit)? = null,
+    autoPublishOnOddsEdit: Boolean = true,
+    onUpdateWithDateAndVisibility: ((
+        league: String,
+        homeTeam: String,
+        awayTeam: String,
+        kickoffLabel: String,
+        handicapLine: String,
+        goalLine: String,
+        bodyOdds: Double,
+        goalOdds: Double,
+        status: String,
+        homeScore: Long,
+        awayScore: Long,
+        oneExpressKyay: String?,
+        fiveFiveFiveKyay: String?,
+        oneXBetOdds: com.example.data.model.OneXBetOddsSpec?,
+        matchDate: String,
+        visibility: String
     ) -> Unit)? = null
 ) {
     val todayIso = remember { MyanmarTimeUtil.todayIsoDate() }
@@ -407,6 +426,9 @@ fun EditMatchResultDialog(
     var awayScore by remember(match.id) { mutableStateOf(match.awayScore.toString()) }
     var oneExpKyay by remember(match.id) { mutableStateOf(match.oneExpressKyay) }
     var fffKyay by remember(match.id) { mutableStateOf(match.fiveFiveFiveKyay) }
+    var isPublicVisibility by remember(match.id, autoPublishOnOddsEdit) {
+        mutableStateOf(if (match.visibility == "hidden") autoPublishOnOddsEdit else true)
+    }
     val isOneExpress = boardMode == "one_express" || match.boardSource == "one_express"
 
     AlertDialog(
@@ -425,6 +447,33 @@ fun EditMatchResultDialog(
                             label = { Text(label) }
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Customer ထံ ဖွင့်ပြမည် (Public)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isPublicVisibility) {
+                                "ပွဲစဉ်ကြေး ပြင်ပြီးသိမ်းဆည်းပါက Customer များ မြင်ရမည်"
+                            } else {
+                                "Customer များထံ ဝှက်ထားမည် (Admin သာမြင်ရ)"
+                            },
+                            color = Color(0xFF64748B),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = isPublicVisibility,
+                        onCheckedChange = { isPublicVisibility = it },
+                        modifier = Modifier.testTag("dialog_match_visibility_switch")
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -566,7 +615,27 @@ fun EditMatchResultDialog(
                             underOdds = underOdds.toDoubleOrNull() ?: match.underOdds
                         )
                     } else null
-                    if (onUpdateWithDate != null) {
+                    val nextVis = if (isPublicVisibility) "public" else "hidden"
+                    if (onUpdateWithDateAndVisibility != null) {
+                        onUpdateWithDateAndVisibility(
+                            league,
+                            homeTeam,
+                            awayTeam,
+                            kickoffLabel,
+                            handicapLine,
+                            goalLine,
+                            bodyOdds.toDoubleOrNull() ?: match.bodyOdds,
+                            goalOdds.toDoubleOrNull() ?: match.goalOdds,
+                            status,
+                            homeScore.toLongOrNull() ?: 0L,
+                            awayScore.toLongOrNull() ?: 0L,
+                            if (isOneExpress) oneExpKyay else null,
+                            if (boardMode == "five_five_five" || match.boardSource == "five_five_five") fffKyay else null,
+                            xBetSpec,
+                            matchDate.trim(),
+                            nextVis
+                        )
+                    } else if (onUpdateWithDate != null) {
                         onUpdateWithDate(
                             league,
                             homeTeam,

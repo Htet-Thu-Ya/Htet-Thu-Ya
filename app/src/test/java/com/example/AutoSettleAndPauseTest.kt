@@ -1308,5 +1308,97 @@ class AutoSettleAndPauseTest {
         assertEquals("one_express", codec.parseBoardSource("1xBET", "all"))
         assertEquals("five_five_five", codec.parseBoardSource("555 Mix", "all"))
     }
+
+    @Test
+    fun boardConfig_effectiveCutoffAndOpenWindow_respectsAutoAndManualModes() {
+        val autoCfg = com.example.data.model.BoardConfig()
+        assertEquals("auto", autoCfg.betCutoffMode)
+        assertEquals(5, autoCfg.effectiveCutoffMinutes())
+        assertEquals(0, autoCfg.effectiveOpenHoursBefore())
+
+        val manualCfg = com.example.data.model.BoardConfig(
+            betCutoffMode = "manual",
+            betCutoffMinutes = 30,
+            betOpenHoursBefore = 12
+        )
+        assertEquals(30, manualCfg.effectiveCutoffMinutes())
+        assertEquals(12, manualCfg.effectiveOpenHoursBefore())
+
+        val clampedCfg = com.example.data.model.BoardConfig(
+            betCutoffMode = "manual",
+            betCutoffMinutes = 500,
+            betOpenHoursBefore = 500
+        )
+        assertEquals(180, clampedCfg.effectiveCutoffMinutes())
+        assertEquals(168, clampedCfg.effectiveOpenHoursBefore())
+    }
+
+    @Test
+    fun matchBetWindowState_transitionsFromNotYetOpenToOpenToCutoffClosedToStartedAndFinished() {
+        val kickoffMs = 1_800_000_000_000L
+        val match = com.example.data.model.SportMatch(
+            id = "m_window_1",
+            homeTeam = "Arsenal",
+            awayTeam = "Chelsea",
+            kickoffEpochMs = kickoffMs,
+            status = "open",
+            visibility = "public"
+        )
+        val cfg = com.example.data.model.BoardConfig(
+            betCutoffMode = "manual",
+            betCutoffMinutes = 30,
+            betOpenHoursBefore = 12
+        )
+
+        // 15 hours before kickoff -> NOT_YET_OPEN (opens 12h before)
+        val now15hBefore = kickoffMs - 15L * 3_600_000L
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.NOT_YET_OPEN,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, now15hBefore, cfg)
+        )
+        assertFalse(com.example.data.util.MyanmarTimeUtil.isMatchBettable(match, now15hBefore, cfg))
+
+        // 6 hours before kickoff -> OPEN
+        val now6hBefore = kickoffMs - 6L * 3_600_000L
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.OPEN,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, now6hBefore, cfg)
+        )
+        assertTrue(com.example.data.util.MyanmarTimeUtil.isMatchBettable(match, now6hBefore, cfg))
+
+        // 20 minutes before kickoff -> CUTOFF_CLOSED (closes 30m before)
+        val now20mBefore = kickoffMs - 20L * 60_000L
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.CUTOFF_CLOSED,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, now20mBefore, cfg)
+        )
+        assertFalse(com.example.data.util.MyanmarTimeUtil.isMatchBettable(match, now20mBefore, cfg))
+
+        // Auto mode (5m cutoff): 10m before kickoff is OPEN, 4m before kickoff is CUTOFF_CLOSED
+        val autoCfg = com.example.data.model.BoardConfig(betCutoffMode = "auto")
+        val now10mBefore = kickoffMs - 10L * 60_000L
+        val now4mBefore = kickoffMs - 4L * 60_000L
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.OPEN,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, now10mBefore, autoCfg)
+        )
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.CUTOFF_CLOSED,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, now4mBefore, autoCfg)
+        )
+
+        // At/after kickoff -> STARTED_OR_CLOSED
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.STARTED_OR_CLOSED,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(match, kickoffMs + 1_000L, cfg)
+        )
+
+        // Finished match -> FINISHED
+        val finished = match.copy(status = "finished")
+        assertEquals(
+            com.example.data.util.MatchBetWindowState.FINISHED,
+            com.example.data.util.MyanmarTimeUtil.matchBetWindowState(finished, now6hBefore, cfg)
+        )
+    }
 }
 

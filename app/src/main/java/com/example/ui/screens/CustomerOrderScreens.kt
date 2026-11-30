@@ -78,6 +78,7 @@ import com.example.data.model.SportMatch
 import com.example.data.model.SystemGameConfig
 import com.example.data.model.UiState
 import com.example.data.network.FootballFeedService
+import com.example.data.util.MatchBetWindowState
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
@@ -179,12 +180,21 @@ fun SportsOrderScreen(
     val expandedLeagues = remember { mutableStateMapOf<String, Boolean>() }
     val timeBucket = nowMs / 10_000L
 
-    val openMatches = remember(matchesState, boardConfig.allowedLeagues, adminActiveDates, timeBucket) {
+    val openMatches = remember(
+        matchesState,
+        boardConfig.allowedLeagues,
+        boardConfig.betCutoffMode,
+        boardConfig.betCutoffMinutes,
+        boardConfig.betOpenHoursBefore,
+        adminActiveDates,
+        timeBucket
+    ) {
         val allOpen = when (matchesState) {
             is UiState.Success -> matchesState.data.filter { m ->
+                val st = MyanmarTimeUtil.matchBetWindowState(m, nowMs, boardConfig)
                 val boardOk = (m.boardSource.isBlank() || m.boardSource == "standard") &&
                     m.visibility == "public" &&
-                    MyanmarTimeUtil.isMatchBettable(m, nowMs)
+                    (st == MatchBetWindowState.OPEN || st == MatchBetWindowState.CUTOFF_CLOSED)
                 if (!boardOk) return@filter false
                 if (adminActiveDates.isEmpty()) true
                 else {
@@ -198,9 +208,12 @@ fun SportsOrderScreen(
         FootballFeedService.filterMatchesForBoard(allOpen, boardConfig.allowedLeagues)
     }
 
-    LaunchedEffect(openMatches) {
-        val validIds = openMatches.map { it.id }.toSet()
-        val staleKeys = selectedPicks.keys.filter { it !in validIds }
+    LaunchedEffect(openMatches, timeBucket, boardConfig) {
+        val validBettableIds = openMatches
+            .filter { MyanmarTimeUtil.isMatchBettable(it, nowMs, boardConfig) }
+            .map { it.id }
+            .toSet()
+        val staleKeys = selectedPicks.keys.filter { it !in validBettableIds }
         staleKeys.forEach { selectedPicks.remove(it) }
     }
 
@@ -254,7 +267,10 @@ fun SportsOrderScreen(
     val scheduledScanAtMs = remember(earliestKickoffMs) {
         if (earliestKickoffMs > 0L) earliestKickoffMs + (135L * 60_000L) else 0L
     }
-    val hasExpiredPick = earliestKickoffMs in 1L..nowMs
+    val hasExpiredPick = selectedPicks.keys.any { pickId ->
+        val m = openMatches.firstOrNull { it.id == pickId }
+        m == null || !MyanmarTimeUtil.isMatchBettable(m, nowMs, boardConfig)
+    }
     val minSelections = if (isParlay) bettingConfig.minParlayLegs.coerceIn(2, 12) else 1
     val maxSelections = if (isParlay) bettingConfig.maxParlayLegs.coerceIn(minSelections, 20) else 1
     val minAllowedStake = if (isParlay) {
@@ -550,11 +566,21 @@ fun SportsOrderScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            val cutoffMins = boardConfig.effectiveCutoffMinutes()
+                                            val openHrs = boardConfig.effectiveOpenHoursBefore()
+                                            val windowHint = buildString {
+                                                append("မြန်မာစံတော်ချိန် (MMT)")
+                                                if (cutoffMins > 0) append(" • ပိတ်ချိန်: ပွဲမစမီ ${cutoffMins}m")
+                                                if (openHrs > 0) append(" • ဖွင့်ချိန်: ${openHrs}h အလို")
+                                            }
                                             Text(
-                                                text = "မြန်မာစံတော်ချိန် (MMT) • အာရှကြေး",
+                                                text = windowHint,
                                                 color = InkMuted,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 androidx.compose.material3.TextButton(
@@ -599,12 +625,13 @@ fun SportsOrderScreen(
                                                 selectedPickKey = currentPick?.pickKey,
                                                 onShowInfo = { infoMatch = match },
                                                 nowMs = nowMs,
+                                                boardConfig = boardConfig,
                                                 onShowH2H = {
                                                     h2hMatch = match
                                                     onFetchH2H(match)
                                                 },
                                                 onSelect = { label, odds, pickKey ->
-                                                    if (!isFootballPaused && MyanmarTimeUtil.isMatchBettable(match, nowMs)) {
+                                                    if (!isFootballPaused && MyanmarTimeUtil.isMatchBettable(match, nowMs, boardConfig)) {
                                                         if (currentPick?.pickKey == pickKey) {
                                                             selectedPicks.remove(match.id)
                                                         } else {

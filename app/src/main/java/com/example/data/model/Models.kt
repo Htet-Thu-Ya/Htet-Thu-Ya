@@ -504,9 +504,20 @@ data class BoardConfig(
     val autoTwoWaySheetSync: Boolean = true,
     val activeMatchDateFilter: String = "",
     val activeMatchDates: List<String> = emptyList(),
+    val betCutoffMode: String = "auto", // "auto" (5 mins before kickoff) | "manual"
+    val betCutoffMinutes: Int = 5, // 0..180 mins before kickoff
+    val betOpenHoursBefore: Int = 0, // 0 = open anytime once published; 1..168 hours before kickoff
+    val autoHideUntilOddsEdited: Boolean = false,
+    val autoPublishOnOddsEdit: Boolean = true,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveCutoffMinutes(): Int =
+        if (betCutoffMode == "manual") betCutoffMinutes.coerceIn(0, 180) else 5
+
+    fun effectiveOpenHoursBefore(): Int =
+        betOpenHoursBefore.coerceIn(0, 168)
+}
 
 @Keep
 @IgnoreExtraProperties

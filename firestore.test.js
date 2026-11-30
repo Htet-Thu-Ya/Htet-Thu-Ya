@@ -2975,6 +2975,107 @@ test("Customer Parlay Cash Out conservation, Voice Note audio chat, and Extended
   );
 });
 
+test("Football betting cutoff config on board_config and Admin match visibility toggling", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  // Valid board_config with cutoff window + autoHideUntilOddsEdited + autoPublishOnOddsEdit
+  await assertSucceeds(
+    ownerDb.collection("app_settings").doc("board_config").set({
+      autoSyncDailyMatches: true,
+      autoSyncLiveResults: true,
+      autoSyncOneExpress: true,
+      autoSyncFiveFiveFive: true,
+      lastSyncedDate: "2026-11-30",
+      allowedLeagues: [],
+      googleSheetCsvUrl: "",
+      googleSheetEditUrl: "",
+      googleSheetWebhookUrl: "",
+      autoTwoWaySheetSync: true,
+      activeMatchDateFilter: "",
+      activeMatchDates: [],
+      betCutoffMode: "manual",
+      betCutoffMinutes: 15,
+      betOpenHoursBefore: 24,
+      autoHideUntilOddsEdited: true,
+      autoPublishOnOddsEdit: true,
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Invalid cutoff mode or out-of-range cutoff minutes MUST fail
+  await assertFails(
+    ownerDb.collection("app_settings").doc("board_config").set({
+      autoSyncDailyMatches: true,
+      autoSyncLiveResults: true,
+      lastSyncedDate: "2026-11-30",
+      betCutoffMode: "invalid_mode",
+      betCutoffMinutes: 15,
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("app_settings").doc("board_config").set({
+      autoSyncDailyMatches: true,
+      autoSyncLiveResults: true,
+      lastSyncedDate: "2026-11-30",
+      betCutoffMode: "manual",
+      betCutoffMinutes: 500,
+      updatedBy: OWNER_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin creates a hidden auto-synced match; Customer cannot read it
+  await assertSucceeds(
+    ownerDb.collection("matches").doc("m_hidden_1").set({
+      league: "Premier League",
+      homeTeam: "Arsenal",
+      awayTeam: "Chelsea",
+      kickoffLabel: "09:30 PM",
+      handicapLine: "Home -0.5",
+      goalLine: "2.5",
+      bodyOdds: 1.90,
+      goalOdds: 1.90,
+      status: "open",
+      homeScore: 0,
+      awayScore: 0,
+      visibility: "hidden",
+      createdBy: OWNER_UID,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(aliceDb.collection("matches").doc("m_hidden_1").get());
+
+  // Admin edits odds and flips visibility to public; Customer can now read it
+  await assertSucceeds(
+    ownerDb.collection("matches").doc("m_hidden_1").update({
+      handicapLine: "Home -0.75",
+      visibility: "public",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("matches").doc("m_hidden_1").get());
+
+  // Customer cannot hide or modify a match
+  await assertFails(
+    aliceDb.collection("matches").doc("m_hidden_1").update({
+      visibility: "hidden",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+
 
 
 

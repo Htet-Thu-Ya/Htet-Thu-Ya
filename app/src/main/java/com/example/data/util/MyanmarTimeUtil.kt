@@ -1,5 +1,6 @@
 package com.example.data.util
 
+import com.example.data.model.BoardConfig
 import com.example.data.model.SportMatch
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
@@ -7,6 +8,14 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
+enum class MatchBetWindowState {
+    OPEN,
+    NOT_YET_OPEN,
+    CUTOFF_CLOSED,
+    STARTED_OR_CLOSED,
+    FINISHED
+}
 
 object MyanmarTimeUtil {
     val YANGON_TZ: TimeZone = TimeZone.getTimeZone("Asia/Yangon")
@@ -264,21 +273,81 @@ object MyanmarTimeUtil {
         return cal.timeInMillis
     }
 
-    fun isMatchBettable(match: SportMatch, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (match.status != "open") return false
-        if (match.liveClock.isNotBlank()) return false
+    fun effectiveBetCutoffMinutes(boardConfig: BoardConfig?): Int =
+        boardConfig?.effectiveCutoffMinutes() ?: 0
+
+    fun effectiveBetOpenHoursBefore(boardConfig: BoardConfig?): Int =
+        boardConfig?.effectiveOpenHoursBefore() ?: 0
+
+    fun betOpenEpochMs(
+        match: SportMatch,
+        openHoursBefore: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val kickoffMs = resolveMatchKickoffEpochMs(match, nowMs)
+        if (kickoffMs <= 0L || openHoursBefore <= 0) return 0L
+        return (kickoffMs - openHoursBefore.coerceIn(0, 168) * 3_600_000L).coerceAtLeast(0L)
+    }
+
+    fun betCloseEpochMs(
+        match: SportMatch,
+        cutoffMinutes: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val kickoffMs = resolveMatchKickoffEpochMs(match, nowMs)
+        if (kickoffMs <= 0L) return 0L
+        return (kickoffMs - cutoffMinutes.coerceIn(0, 180) * 60_000L).coerceAtLeast(0L)
+    }
+
+    fun matchBetWindowState(
+        match: SportMatch,
+        nowMs: Long = System.currentTimeMillis(),
+        boardConfig: BoardConfig? = null
+    ): MatchBetWindowState {
         val lblLow = match.kickoffLabel.trim().lowercase(Locale.US)
-        if (lblLow == "finished" || lblLow == "ft" || lblLow == "closed" || lblLow.startsWith("live")) {
-            return false
+        if (match.status == "finished" || lblLow == "finished" || lblLow == "ft") {
+            return MatchBetWindowState.FINISHED
+        }
+        if (match.status != "open" || match.liveClock.isNotBlank() || lblLow == "closed" || lblLow.startsWith("live")) {
+            return MatchBetWindowState.STARTED_OR_CLOSED
         }
         val kickoffMs = resolveMatchKickoffEpochMs(match, nowMs)
-        if (kickoffMs > 0L && nowMs >= kickoffMs) {
-            return false
+        if (kickoffMs <= 0L) return MatchBetWindowState.OPEN
+        if (nowMs >= kickoffMs) return MatchBetWindowState.STARTED_OR_CLOSED
+
+        val cutoffMins = effectiveBetCutoffMinutes(boardConfig)
+        if (cutoffMins > 0) {
+            val closeMs = kickoffMs - cutoffMins * 60_000L
+            if (nowMs >= closeMs) return MatchBetWindowState.CUTOFF_CLOSED
         }
-        return true
+
+        val openHours = effectiveBetOpenHoursBefore(boardConfig)
+        if (openHours > 0) {
+            val openMs = kickoffMs - openHours * 3_600_000L
+            if (nowMs < openMs) return MatchBetWindowState.NOT_YET_OPEN
+        }
+        return MatchBetWindowState.OPEN
+    }
+
+    fun formatMinutesUntilCloseShort(closeMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (closeMs <= 0L) return ""
+        val diffMs = closeMs - nowMs
+        if (diffMs <= 0L) return "ပိတ်ပြီး"
+        val totalMins = (diffMs / 60_000L).coerceAtLeast(1L)
+        val hours = totalMins / 60L
+        val mins = totalMins % 60L
+        return if (hours > 0L) "${hours}h ${mins}m ကျန်" else "${mins}m ကျန်"
+    }
+
+    fun isMatchBettable(
+        match: SportMatch,
+        nowMs: Long = System.currentTimeMillis(),
+        boardConfig: BoardConfig? = null
+    ): Boolean {
+        return matchBetWindowState(match, nowMs, boardConfig) == MatchBetWindowState.OPEN
     }
 
     fun isMatchStartedOrExpired(match: SportMatch, nowMs: Long = System.currentTimeMillis()): Boolean {
-        return !isMatchBettable(match, nowMs)
+        return !isMatchBettable(match, nowMs, null)
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -146,6 +147,7 @@ import com.example.data.network.FootballFeedService
 import com.example.data.notifications.NotificationChannelSettings
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.AdminCalendarDateBar
+import com.example.ui.components.AdminFootballCutoffAndVisibilityCard
 import com.example.ui.components.AdminLeagueHideBarSection
 import com.example.ui.components.BrandLogoAvatar
 import com.example.ui.components.ConfirmAutoSyncDialog
@@ -327,6 +329,11 @@ fun AdminDashboardScreen(
     onUpdateMatchDetailsWithDate: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null,
     onImportCsvText: (String, String) -> Unit = { _, _ -> },
     onUpdateMatchFromSheetRow: (SportMatch, String, Long, Long, String, String, String, String, String, String, Double, Double, Double, Double, Double, Double, Double) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onSaveFootballBettingWindowSettings: (String, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetMatchVisibility: (String, Boolean) -> Unit = { _, _ -> },
+    onPublishHiddenMatches: (String?) -> Unit = {},
+    onUpdateMatchDetailsWithDateAndVisibility: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String, String) -> Unit)? = null,
+    onUpdateMatchFromSheetRowWithVisibility: ((SportMatch, String, Long, Long, String, String, String, String, String, String, Double, Double, Double, Double, Double, Double, Double, String) -> Unit)? = null,
     onSync2D3DFromApiNow: () -> Unit = {},
     onSaveLottery2D3DConfig: (Lottery2D3DControlConfig) -> Unit = {},
     onTriggerManual2D3DNotification: (String, String) -> Unit = { _, _ -> },
@@ -814,7 +821,11 @@ fun AdminDashboardScreen(
                         onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
-                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
+                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate,
+                        onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
+                        onSetMatchVisibility = onSetMatchVisibility,
+                        onPublishHiddenMatches = onPublishHiddenMatches,
+                        onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.ONE_EXPRESS -> AdminExpressBoardTab(
                         boardMode = "one_express",
@@ -843,7 +854,11 @@ fun AdminDashboardScreen(
                         onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
-                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
+                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate,
+                        onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
+                        onSetMatchVisibility = onSetMatchVisibility,
+                        onPublishHiddenMatches = onPublishHiddenMatches,
+                        onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.FIVE_FIVE_FIVE -> AdminExpressBoardTab(
                         boardMode = "five_five_five",
@@ -872,7 +887,11 @@ fun AdminDashboardScreen(
                         onSaveActiveMatchDates = onSaveActiveMatchDates,
                         onPushToWebhook = onPushToGoogleSheetWebhook,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
-                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate
+                        onUpdateMatchDetailsWithDate = onUpdateMatchDetailsWithDate,
+                        onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
+                        onSetMatchVisibility = onSetMatchVisibility,
+                        onPublishHiddenMatches = onPublishHiddenMatches,
+                        onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.SHEET_TABLE -> AdminMatchSheetTableTab(
                         matches = matches,
@@ -887,7 +906,8 @@ fun AdminDashboardScreen(
                         onImportCsvText = onImportCsvText,
                         onUpdateMatchFromSheetRow = onUpdateMatchFromSheetRow,
                         onSaveNewMatch = onSaveNewMatch,
-                        onSaveNewMatchWithDate = onSaveNewMatchWithDate
+                        onSaveNewMatchWithDate = onSaveNewMatchWithDate,
+                        onUpdateMatchFromSheetRowWithVisibility = onUpdateMatchFromSheetRowWithVisibility
                     )
                     AdminTabKey.LOTTERY_2D3D_ROOM -> AdminLotteryMorningEveningTab(
                         orders = orders,
@@ -2347,7 +2367,11 @@ private fun AdminBoardTab(
     onSaveActiveMatchDates: (List<String>) -> Unit = {},
     onPushToWebhook: () -> Unit = {},
     onSaveNewMatchWithDate: ((String, String, String, String, String, String, Double, Double, String, String, String, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null,
-    onUpdateMatchDetailsWithDate: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null
+    onUpdateMatchDetailsWithDate: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String) -> Unit)? = null,
+    onSaveFootballBettingWindowSettings: (String, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetMatchVisibility: (String, Boolean) -> Unit = { _, _ -> },
+    onPublishHiddenMatches: (String?) -> Unit = {},
+    onUpdateMatchDetailsWithDateAndVisibility: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isNoLeaguesSentinel = remember(boardConfig.allowedLeagues) {
@@ -2547,6 +2571,60 @@ private fun AdminBoardTab(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ChampionshipGold)
                             Spacer(Modifier.width(6.dp))
                             Text("နမူနာ ဘောလုံးပွဲစဉ်နှင့် ၃လုံးထီ အလိုအလျောက်ထည့်မည်", color = ChampionshipGold)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            AdminFootballCutoffAndVisibilityCard(
+                boardConfig = boardConfig,
+                busy = busy,
+                accentColor = ChampionshipGold,
+                testTagPrefix = "standard",
+                onSaveSettings = onSaveFootballBettingWindowSettings
+            )
+        }
+
+        val hiddenStandardCount = standardMatches.count { it.visibility == "hidden" }
+        if (hiddenStandardCount > 0) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3B1D1D)),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
+                            Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Customer ဝှက်ထားသော ပွဲစဉ် $hiddenStandardCount ပွဲရှိသည်",
+                                color = Color(0xFFFEE2E2),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Button(
+                            onClick = { onPublishHiddenMatches("standard") },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = ChampionshipGold, contentColor = InkDark),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("publish_all_hidden_standard")
+                        ) {
+                            Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2896,20 +2974,61 @@ private fun AdminBoardTab(
                                     }
                                     Text("${match.league} • ${match.kickoffLabel} (MMT)", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                                     Text("${match.handicapLine} • ဂိုး ${match.goalLine}", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
-                                    if (isExpiredOpen) {
-                                        Surface(
-                                            color = Color(0xFFFEE2E2),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = "အချိန်ကျော်/ပိတ်သင့် (MMT)",
-                                                color = AdminCrimson,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
+                                    if (isExpiredOpen || match.visibility == "hidden") {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (match.visibility == "hidden") {
+                                                Surface(
+                                                    color = Color(0xFFFEF3C7),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Customer ဝှက်",
+                                                        color = Color(0xFF92400E),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (isExpiredOpen) {
+                                                Surface(
+                                                    color = Color(0xFFFEE2E2),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "အချိန်ကျော်/ပိတ်သင့် (MMT)",
+                                                        color = AdminCrimson,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
+                                    val isPublicMatch = match.visibility != "hidden"
+                                    FilterChip(
+                                        selected = isPublicMatch,
+                                        enabled = !busy,
+                                        onClick = { onSetMatchVisibility(match.id, !isPublicMatch) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isPublicMatch) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (isPublicMatch) "Customer ပြ" else "ဝှက်ထား",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("vis_match_${match.id}")
+                                    )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (match.status != "finished") {
@@ -2988,6 +3107,7 @@ private fun AdminBoardTab(
         EditMatchResultDialog(
             match = m,
             boardMode = m.boardSource.ifBlank { "standard" },
+            autoPublishOnOddsEdit = boardConfig.autoPublishOnOddsEdit,
             onDismiss = { editingMatch = null },
             onUpdate = { l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds ->
                 editingMatch = null
@@ -2999,6 +3119,20 @@ private fun AdminBoardTab(
                     onUpdateMatchDetailsWithDate(m.id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, mDate)
                 } else {
                     onUpdateMatchDetails(m.id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds)
+                }
+            },
+            onUpdateWithDateAndVisibility = { l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, mDate, vis ->
+                editingMatch = null
+                if (onUpdateMatchDetailsWithDateAndVisibility != null) {
+                    onUpdateMatchDetailsWithDateAndVisibility(
+                        m.id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, mDate, vis
+                    )
+                } else if (onUpdateMatchDetailsWithDate != null) {
+                    onUpdateMatchDetailsWithDate(m.id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, mDate)
+                    onSetMatchVisibility(m.id, vis == "public")
+                } else {
+                    onUpdateMatchDetails(m.id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds)
+                    onSetMatchVisibility(m.id, vis == "public")
                 }
             },
             onRequestDelete = {

@@ -368,7 +368,14 @@ service cloud.firestore {
 
     function isValidBoardConfig(data) {
       return data.keys().hasAll(['autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'updatedBy', 'updatedAt']) &&
-             data.keys().hasOnly(['autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'allowedLeagues', 'autoSyncOneExpress', 'autoSyncFiveFiveFive', 'googleSheetCsvUrl', 'googleSheetEditUrl', 'googleSheetWebhookUrl', 'autoTwoWaySheetSync', 'activeMatchDateFilter', 'activeMatchDates', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'autoSyncDailyMatches', 'autoSyncLiveResults', 'lastSyncedDate', 'allowedLeagues',
+               'autoSyncOneExpress', 'autoSyncFiveFiveFive', 'googleSheetCsvUrl', 'googleSheetEditUrl',
+               'googleSheetWebhookUrl', 'autoTwoWaySheetSync', 'activeMatchDateFilter', 'activeMatchDates',
+               'betCutoffMode', 'betCutoffMinutes', 'betOpenHoursBefore',
+               'autoHideUntilOddsEdited', 'autoPublishOnOddsEdit',
+               'updatedBy', 'updatedAt'
+             ]) &&
              data.autoSyncDailyMatches is bool &&
              data.autoSyncLiveResults is bool &&
              data.lastSyncedDate is string && data.lastSyncedDate.size() <= 20 &&
@@ -381,6 +388,11 @@ service cloud.firestore {
              (!('autoTwoWaySheetSync' in data) || data.autoTwoWaySheetSync is bool) &&
              (!('activeMatchDateFilter' in data) || (data.activeMatchDateFilter is string && data.activeMatchDateFilter.size() <= 20)) &&
              (!('activeMatchDates' in data) || (data.activeMatchDates is list && data.activeMatchDates.size() <= 14)) &&
+             (!('betCutoffMode' in data) || data.betCutoffMode in ['auto', 'manual']) &&
+             (!('betCutoffMinutes' in data) || (data.betCutoffMinutes is int && data.betCutoffMinutes >= 0 && data.betCutoffMinutes <= 180)) &&
+             (!('betOpenHoursBefore' in data) || (data.betOpenHoursBefore is int && data.betOpenHoursBefore >= 0 && data.betOpenHoursBefore <= 168)) &&
+             (!('autoHideUntilOddsEdited' in data) || data.autoHideUntilOddsEdited is bool) &&
+             (!('autoPublishOnOddsEdit' in data) || data.autoPublishOnOddsEdit is bool) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }

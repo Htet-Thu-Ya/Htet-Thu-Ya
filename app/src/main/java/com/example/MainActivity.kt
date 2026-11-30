@@ -633,6 +633,15 @@ private fun AuthenticatedRoot(
                             },
                             onImportCsvText = vm::importMatchesFromCsvText,
                             onUpdateMatchFromSheetRow = vm::updateMatchFromSheetRow,
+                            onSaveFootballBettingWindowSettings = vm::saveFootballBettingWindowSettings,
+                            onSetMatchVisibility = vm::setMatchVisibility,
+                            onPublishHiddenMatches = vm::publishHiddenMatches,
+                            onUpdateMatchDetailsWithDateAndVisibility = { id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, matchDate, vis ->
+                                vm.updateMatchDetails(id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, matchDate, vis)
+                            },
+                            onUpdateMatchFromSheetRowWithVisibility = { match, boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go, vis ->
+                                vm.updateMatchFromSheetRow(match, boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go, vis)
+                            },
                             onSync2D3DFromApiNow = vm::sync2D3DFromApiNow,
                             onSaveLottery2D3DConfig = vm::saveLottery2D3DConfig,
                             onTriggerManual2D3DNotification = vm::triggerManual2D3DNotification,

@@ -42,13 +42,17 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +60,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +69,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -86,10 +92,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.betting.KyayFormatter
+import com.example.data.model.BoardConfig
 import com.example.data.model.H2HMatchSummary
 import com.example.data.model.SportMatch
 import com.example.data.model.UiState
 import com.example.data.network.FootballFeedService
+import com.example.data.util.MatchBetWindowState
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.DeepPitchElevated
@@ -400,10 +408,20 @@ fun ScreenshotMatchRowCard(
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
     nowMs: Long = System.currentTimeMillis(),
-    onShowH2H: (() -> Unit)? = null
+    onShowH2H: (() -> Unit)? = null,
+    boardConfig: BoardConfig = BoardConfig()
 ) {
-    val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
-        MyanmarTimeUtil.isMatchBettable(match, nowMs)
+    val windowState = remember(
+        match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs,
+        boardConfig.betCutoffMode, boardConfig.betCutoffMinutes, boardConfig.betOpenHoursBefore,
+        nowMs / 10_000L
+    ) {
+        MyanmarTimeUtil.matchBetWindowState(match, nowMs, boardConfig)
+    }
+    val bettable = windowState == MatchBetWindowState.OPEN
+    val cutoffMins = boardConfig.effectiveCutoffMinutes()
+    val closeMs = remember(match.id, match.kickoffEpochMs, match.kickoffLabel, match.matchDate, cutoffMins) {
+        if (cutoffMins > 0) MyanmarTimeUtil.betCloseEpochMs(match, cutoffMins, nowMs) else 0L
     }
     val handicapInfo = remember(match.id, match.handicapLine, match.homeTeam, match.awayTeam) {
         KyayFormatter.formatHandicap(match)
@@ -425,12 +443,19 @@ fun ScreenshotMatchRowCard(
     val overSelected = selectedPickKey == "over"
     val underSelected = selectedPickKey == "under"
 
-    val kickoffDisplay = remember(match.kickoffLabel, match.liveClock, match.status, match.homeScore, match.awayScore, bettable) {
+    val kickoffDisplay = remember(
+        match.kickoffLabel, match.liveClock, match.status, match.homeScore, match.awayScore,
+        windowState, closeMs, cutoffMins, nowMs / 30_000L
+    ) {
         val base = "ပွဲချိန် : ${match.kickoffLabel}"
         when {
             match.liveClock.isNotBlank() -> "$base • ${match.homeScore}-${match.awayScore} (${match.liveClock})"
             match.status == "finished" -> "$base • FT ${match.homeScore}-${match.awayScore}"
+            windowState == MatchBetWindowState.CUTOFF_CLOSED -> "$base • ကြေးပိတ်ပြီး (${cutoffMins}m Cutoff)"
+            windowState == MatchBetWindowState.NOT_YET_OPEN -> "$base • မဖွင့်သေးပါ"
             !bettable -> "$base (ပိတ်ပြီး)"
+            closeMs > nowMs && (closeMs - nowMs) <= 2L * 3_600_000L ->
+                "$base • ပိတ်ရန် ${MyanmarTimeUtil.formatMinutesUntilCloseShort(closeMs, nowMs)}"
             else -> "$base (MMT)"
         }
     }
@@ -798,19 +823,36 @@ fun OneXBetScreenshotMatchCard(
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
     nowMs: Long = System.currentTimeMillis(),
-    onShowH2H: (() -> Unit)? = null
+    onShowH2H: (() -> Unit)? = null,
+    boardConfig: BoardConfig = BoardConfig()
 ) {
-    val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
-        MyanmarTimeUtil.isMatchBettable(match, nowMs)
+    val windowState = remember(
+        match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs,
+        boardConfig.betCutoffMode, boardConfig.betCutoffMinutes, boardConfig.betOpenHoursBefore,
+        nowMs / 10_000L
+    ) {
+        MyanmarTimeUtil.matchBetWindowState(match, nowMs, boardConfig)
+    }
+    val bettable = windowState == MatchBetWindowState.OPEN
+    val cutoffMins = boardConfig.effectiveCutoffMinutes()
+    val closeMs = remember(match.id, match.kickoffEpochMs, match.kickoffLabel, match.matchDate, cutoffMins) {
+        if (cutoffMins > 0) MyanmarTimeUtil.betCloseEpochMs(match, cutoffMins, nowMs) else 0L
     }
     val resolvedKickoffMs = remember(match.id, match.kickoffEpochMs, match.kickoffLabel, match.matchDate) {
         MyanmarTimeUtil.resolveMatchKickoffEpochMs(match, nowMs)
     }
-    val headerTimeText = remember(match.kickoffLabel, match.liveClock, match.status, bettable, resolvedKickoffMs, nowMs / 30_000L) {
+    val headerTimeText = remember(
+        match.kickoffLabel, match.liveClock, match.status, windowState,
+        resolvedKickoffMs, closeMs, cutoffMins, nowMs / 30_000L
+    ) {
         when {
             match.liveClock.isNotBlank() -> match.liveClock
             match.status == "finished" -> "ပြီးဆုံး (FT)"
+            windowState == MatchBetWindowState.CUTOFF_CLOSED -> "${match.kickoffLabel} • ကြေးပိတ်ပြီး (${cutoffMins}m)"
+            windowState == MatchBetWindowState.NOT_YET_OPEN -> "${match.kickoffLabel} • မဖွင့်သေးပါ"
             !bettable -> "${match.kickoffLabel} • ပိတ်ပြီး"
+            closeMs > nowMs && (closeMs - nowMs) <= 2L * 3_600_000L ->
+                "${match.kickoffLabel} • ပိတ်ရန် ${MyanmarTimeUtil.formatMinutesUntilCloseShort(closeMs, nowMs)}"
             resolvedKickoffMs > nowMs -> {
                 val mins = ((resolvedKickoffMs - nowMs) / 60_000L).coerceAtLeast(1L)
                 if (mins < 60L) "$mins မိနစ်တွင် စတင်မည်"
@@ -1158,10 +1200,20 @@ fun FiveFiveFiveScreenshotCard(
     onShowInfo: () -> Unit,
     onSelect: (String, Double, String) -> Unit,
     nowMs: Long = System.currentTimeMillis(),
-    onShowH2H: (() -> Unit)? = null
+    onShowH2H: (() -> Unit)? = null,
+    boardConfig: BoardConfig = BoardConfig()
 ) {
-    val bettable = remember(match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs, nowMs / 10_000L) {
-        MyanmarTimeUtil.isMatchBettable(match, nowMs)
+    val windowState = remember(
+        match.id, match.status, match.liveClock, match.kickoffLabel, match.kickoffEpochMs,
+        boardConfig.betCutoffMode, boardConfig.betCutoffMinutes, boardConfig.betOpenHoursBefore,
+        nowMs / 10_000L
+    ) {
+        MyanmarTimeUtil.matchBetWindowState(match, nowMs, boardConfig)
+    }
+    val bettable = windowState == MatchBetWindowState.OPEN
+    val cutoffMins = boardConfig.effectiveCutoffMinutes()
+    val closeMs = remember(match.id, match.kickoffEpochMs, match.kickoffLabel, match.matchDate, cutoffMins) {
+        if (cutoffMins > 0) MyanmarTimeUtil.betCloseEpochMs(match, cutoffMins, nowMs) else 0L
     }
     val handicapInfo = remember(match.id, match.handicapLine, match.homeTeam, match.awayTeam) {
         KyayFormatter.formatHandicap(match)
@@ -1183,7 +1235,10 @@ fun FiveFiveFiveScreenshotCard(
     val overSelected = selectedPickKey == "over"
     val underSelected = selectedPickKey == "under"
 
-    val formattedTime = remember(match.matchDate, match.kickoffLabel, match.liveClock, match.status, match.homeScore, match.awayScore, bettable) {
+    val formattedTime = remember(
+        match.matchDate, match.kickoffLabel, match.liveClock, match.status,
+        match.homeScore, match.awayScore, windowState, closeMs, cutoffMins, nowMs / 30_000L
+    ) {
         val datePrefix = if (match.matchDate.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) {
             val parts = match.matchDate.split("-")
             "${parts[2]}-${parts[1]}-${parts[0]} "
@@ -1197,7 +1252,11 @@ fun FiveFiveFiveScreenshotCard(
         when {
             match.liveClock.isNotBlank() -> "ပွဲချိန် : $timeText • LIVE ${match.homeScore}-${match.awayScore} (${match.liveClock})"
             match.status == "finished" -> "ပွဲချိန် : $timeText • ပြီးဆုံး FT ${match.homeScore}-${match.awayScore}"
+            windowState == MatchBetWindowState.CUTOFF_CLOSED -> "ပွဲချိန် : $timeText • ကြေးပိတ်ပြီး (${cutoffMins}m Cutoff)"
+            windowState == MatchBetWindowState.NOT_YET_OPEN -> "ပွဲချိန် : $timeText • မဖွင့်သေးပါ"
             !bettable -> "ပွဲချိန် : $timeText • ပိတ်ပြီး"
+            closeMs > nowMs && (closeMs - nowMs) <= 2L * 3_600_000L ->
+                "ပွဲချိန် : $timeText • ပိတ်ရန် ${MyanmarTimeUtil.formatMinutesUntilCloseShort(closeMs, nowMs)}"
             else -> "ပွဲချိန် : $timeText"
         }
     }
@@ -2572,3 +2631,331 @@ private fun H2HFormRow(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdminFootballCutoffAndVisibilityCard(
+    boardConfig: BoardConfig,
+    busy: Boolean,
+    accentColor: Color,
+    testTagPrefix: String,
+    onSaveSettings: (
+        betCutoffMode: String,
+        betCutoffMinutes: Int,
+        betOpenHoursBefore: Int,
+        autoHideUntilOddsEdited: Boolean,
+        autoPublishOnOddsEdit: Boolean
+    ) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var cutoffMode by remember(boardConfig.betCutoffMode) {
+        mutableStateOf(if (boardConfig.betCutoffMode == "manual") "manual" else "auto")
+    }
+    var cutoffMinsInput by remember(boardConfig.betCutoffMinutes) {
+        mutableStateOf(boardConfig.betCutoffMinutes.coerceIn(0, 180).toString())
+    }
+    var openHours by remember(boardConfig.betOpenHoursBefore) {
+        mutableStateOf(boardConfig.betOpenHoursBefore.coerceIn(0, 168))
+    }
+    var autoHideUntilEdited by remember(boardConfig.autoHideUntilOddsEdited) {
+        mutableStateOf(boardConfig.autoHideUntilOddsEdited)
+    }
+    var autoPublishOnEdit by remember(boardConfig.autoPublishOnOddsEdit) {
+        mutableStateOf(boardConfig.autoPublishOnOddsEdit)
+    }
+
+    val effectiveMins = if (cutoffMode == "auto") 5 else (cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes).coerceIn(0, 180)
+    val summaryText = buildString {
+        append(if (cutoffMode == "auto") "ပိတ်ချိန်: Auto (5m)" else "ပိတ်ချိန်: Manual (${effectiveMins}m)")
+        append(" • ")
+        append(if (openHours <= 0) "ဖွင့်ချိန်: အမြဲဖွင့်" else "ဖွင့်ချိန်: ${openHours}h အလို")
+        append(" • ")
+        append("ကြေးမပြင်ခင် ဝှက်: ${if (autoHideUntilEdited) "ON" else "OFF"}")
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = DeepPitchElevated),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { expanded = !expanded }
+                    .testTag("${testTagPrefix}_cutoff_header"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, tint = accentColor)
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "ကြေးဖွင့်/ပိတ်ချိန် & Customer ဝှက်ထားမှု စနစ်",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = summaryText,
+                            color = Color(0xFFB4C8BE),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (expanded) "ဝှက်မည်" else "ချိန်ညှိမည်",
+                        color = accentColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = "Toggle bet window settings",
+                        tint = accentColor
+                    )
+                }
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                Text(
+                    text = "၁။ ပွဲမစမီ ကြေးပိတ်ချိန် (Auto / Manual)",
+                    color = accentColor,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = cutoffMode == "auto",
+                        enabled = !busy,
+                        onClick = {
+                            cutoffMode = "auto"
+                            onSaveSettings(
+                                "auto",
+                                cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes,
+                                openHours,
+                                autoHideUntilEdited,
+                                autoPublishOnEdit
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accentColor,
+                            selectedLabelColor = InkDark,
+                            labelColor = Color.White
+                        ),
+                        label = { Text("Auto (ပွဲမစမီ 5m)", fontWeight = FontWeight.Bold) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("${testTagPrefix}_cutoff_auto")
+                    )
+                    FilterChip(
+                        selected = cutoffMode == "manual",
+                        enabled = !busy,
+                        onClick = {
+                            cutoffMode = "manual"
+                            val mins = (cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes).coerceIn(0, 180)
+                            onSaveSettings("manual", mins, openHours, autoHideUntilEdited, autoPublishOnEdit)
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accentColor,
+                            selectedLabelColor = InkDark,
+                            labelColor = Color.White
+                        ),
+                        label = { Text("Manual (စိတ်ကြိုက်)", fontWeight = FontWeight.Bold) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("${testTagPrefix}_cutoff_manual")
+                    )
+                }
+
+                if (cutoffMode == "manual") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0, 5, 10, 15, 30, 60).forEach { preset ->
+                            val selected = (cutoffMinsInput.toIntOrNull() ?: -1) == preset
+                            FilterChip(
+                                selected = selected,
+                                enabled = !busy,
+                                onClick = {
+                                    cutoffMinsInput = preset.toString()
+                                    onSaveSettings("manual", preset, openHours, autoHideUntilEdited, autoPublishOnEdit)
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = accentColor,
+                                    selectedLabelColor = InkDark,
+                                    labelColor = Color.White
+                                ),
+                                label = {
+                                    Text(if (preset == 0) "0m (ပွဲစမှပိတ်)" else "${preset}m", fontWeight = FontWeight.SemiBold)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("${testTagPrefix}_cutoff_preset_$preset")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = cutoffMinsInput,
+                            onValueChange = { raw ->
+                                cutoffMinsInput = raw.filter { it.isDigit() }.take(3)
+                            },
+                            label = { Text("ပွဲမစမီ ပိတ်မည့်မိနစ် (0-180)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                focusedTextColor = InkDark,
+                                unfocusedTextColor = InkDark
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("${testTagPrefix}_cutoff_minutes_input")
+                        )
+                        Button(
+                            onClick = {
+                                val mins = (cutoffMinsInput.toIntOrNull() ?: 5).coerceIn(0, 180)
+                                cutoffMinsInput = mins.toString()
+                                onSaveSettings("manual", mins, openHours, autoHideUntilEdited, autoPublishOnEdit)
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = InkDark),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("${testTagPrefix}_cutoff_save_button")
+                        ) {
+                            Text("သိမ်းမည်", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                Text(
+                    text = "၂။ Customer ထံ ကြေးစတင်ဖွင့်ပေးမည့် အချိန် (ပွဲမစမီ)",
+                    color = accentColor,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        0 to "အမြဲဖွင့် (0h)",
+                        6 to "6h အလို",
+                        12 to "12h အလို",
+                        24 to "24h အလို",
+                        48 to "48h အလို"
+                    ).forEach { (hrs, lbl) ->
+                        FilterChip(
+                            selected = openHours == hrs,
+                            enabled = !busy,
+                            onClick = {
+                                openHours = hrs
+                                val mins = (cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes).coerceIn(0, 180)
+                                onSaveSettings(cutoffMode, mins, hrs, autoHideUntilEdited, autoPublishOnEdit)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accentColor,
+                                selectedLabelColor = InkDark,
+                                labelColor = Color.White
+                            ),
+                            label = { Text(lbl, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("${testTagPrefix}_open_hours_$hrs")
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                Text(
+                    text = "၃။ ပွဲစဉ်ကြေး မပြင်ရသေးခင် Customer ဝှက်ထားမှုစနစ်",
+                    color = accentColor,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Auto-Sync ပွဲသစ်များ ကြေးမပြင်ခင် Customer ဝှက်ထားမည်",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "ON ထားပါက Auto-Sync ဖြင့်ဝင်လာသော ပွဲသစ်များ Customer မမြင်ရသေးဘဲ Admin က ကြေးပြင်/ဖွင့်ပေးမှသာ မြင်ရမည်",
+                            color = Color(0xFFB4C8BE),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = autoHideUntilEdited,
+                        enabled = !busy,
+                        onCheckedChange = { nextVal ->
+                            autoHideUntilEdited = nextVal
+                            val mins = (cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes).coerceIn(0, 180)
+                            onSaveSettings(cutoffMode, mins, openHours, nextVal, autoPublishOnEdit)
+                        },
+                        modifier = Modifier.testTag("${testTagPrefix}_auto_hide_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "ကြေးပြင်ပြီး Save နှိပ်သည်နှင့် Customer ထံ အလိုအလျောက်ဖွင့်ပြမည်",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "ON ထားပါက ဝှက်ထားသောပွဲကို ပြင်ဆင် Save နှိပ်လိုက်သည်နှင့် Public အလိုအလျောက်ဖွင့်ပေးမည်",
+                            color = Color(0xFFB4C8BE),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = autoPublishOnEdit,
+                        enabled = !busy,
+                        onCheckedChange = { nextVal ->
+                            autoPublishOnEdit = nextVal
+                            val mins = (cutoffMinsInput.toIntOrNull() ?: boardConfig.betCutoffMinutes).coerceIn(0, 180)
+                            onSaveSettings(cutoffMode, mins, openHours, autoHideUntilEdited, nextVal)
+                        },
+                        modifier = Modifier.testTag("${testTagPrefix}_auto_publish_switch")
+                    )
+                }
+            }
+        }
+    }
+}
+

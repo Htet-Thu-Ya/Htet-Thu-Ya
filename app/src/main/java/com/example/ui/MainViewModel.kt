@@ -60,6 +60,7 @@ import com.example.data.notifications.ChatNotificationHelper
 import com.example.data.notifications.NotificationChannelSettings
 import com.example.data.notifications.NotificationPreferencesStore
 import com.example.data.repository.HtetThuYaRepository
+import com.example.data.util.MatchBetWindowState
 import com.example.data.util.MyanmarTimeUtil
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -1246,12 +1247,27 @@ class MainViewModel(
         var effectiveKickoffMs = matchKickoffMs
         var effectiveScanAtMs = scanAtMs
         if (isFootballOrder && matchIds.isNotEmpty()) {
+            val activeBoardCfg = boardConfig.value
             val loadedMatches = (matches.value as? UiState.Success)?.data.orEmpty().associateBy { it.id }
             for (mId in matchIds.distinct()) {
-                val m = loadedMatches[mId]
-                if (m != null && !MyanmarTimeUtil.isMatchBettable(m, nowMs)) {
-                    emitMessage("${m.homeTeam} vs ${m.awayTeam} ပွဲစတင်ပြီး ဖြစ်သဖြင့် လောင်း၍မရပါ")
-                    return
+                val m = loadedMatches[mId] ?: continue
+                when (MyanmarTimeUtil.matchBetWindowState(m, nowMs, activeBoardCfg)) {
+                    MatchBetWindowState.OPEN -> Unit
+                    MatchBetWindowState.CUTOFF_CLOSED -> {
+                        val cutoffMins = activeBoardCfg.effectiveCutoffMinutes()
+                        emitMessage("${m.homeTeam} vs ${m.awayTeam} ပွဲမစမီ $cutoffMins မိနစ်အလို ကြေးပိတ်ချိန် ကျော်လွန်ပြီးဖြစ်ပါသည်")
+                        return
+                    }
+                    MatchBetWindowState.NOT_YET_OPEN -> {
+                        val openHrs = activeBoardCfg.effectiveOpenHoursBefore()
+                        emitMessage("${m.homeTeam} vs ${m.awayTeam} ပွဲကြေး စတင်ဖွင့်ချိန် မရောက်သေးပါ (ပွဲမစမီ $openHrs နာရီအလို ဖွင့်မည်)")
+                        return
+                    }
+                    MatchBetWindowState.STARTED_OR_CLOSED,
+                    MatchBetWindowState.FINISHED -> {
+                        emitMessage("${m.homeTeam} vs ${m.awayTeam} ပွဲစတင်ပြီး သို့မဟုတ် ပိတ်ထားသဖြင့် လောင်း၍မရပါ")
+                        return
+                    }
                 }
             }
             if (effectiveKickoffMs <= 0L) {
@@ -2147,27 +2163,100 @@ class MainViewModel(
         }
     }
 
+    private suspend fun persistBoardConfig(cfg: BoardConfig): Result<Unit> =
+        repository.saveBoardConfig(
+            autoSyncDailyMatches = cfg.autoSyncDailyMatches,
+            autoSyncLiveResults = cfg.autoSyncLiveResults,
+            lastSyncedDate = cfg.lastSyncedDate,
+            allowedLeagues = cfg.allowedLeagues,
+            autoSyncOneExpress = cfg.autoSyncOneExpress,
+            autoSyncFiveFiveFive = cfg.autoSyncFiveFiveFive,
+            googleSheetCsvUrl = cfg.googleSheetCsvUrl,
+            googleSheetEditUrl = cfg.googleSheetEditUrl,
+            googleSheetWebhookUrl = cfg.googleSheetWebhookUrl,
+            autoTwoWaySheetSync = cfg.autoTwoWaySheetSync,
+            activeMatchDateFilter = cfg.activeMatchDateFilter,
+            activeMatchDates = cfg.activeMatchDates,
+            betCutoffMode = cfg.betCutoffMode,
+            betCutoffMinutes = cfg.betCutoffMinutes,
+            betOpenHoursBefore = cfg.betOpenHoursBefore,
+            autoHideUntilOddsEdited = cfg.autoHideUntilOddsEdited,
+            autoPublishOnOddsEdit = cfg.autoPublishOnOddsEdit
+        )
+
+    fun saveFootballBettingWindowSettings(
+        betCutoffMode: String,
+        betCutoffMinutes: Int,
+        betOpenHoursBefore: Int,
+        autoHideUntilOddsEdited: Boolean,
+        autoPublishOnOddsEdit: Boolean
+    ) = runAction("ဘောလုံးပွဲ ကြေးဖွင့်/ပိတ်ချိန်နှင့် Customer ပြသမှု ဆက်တင် သိမ်းဆည်းပြီးပါပြီ") {
+        val safeMode = if (betCutoffMode == "manual") "manual" else "auto"
+        val safeCutoff = betCutoffMinutes.coerceIn(0, 180)
+        val safeOpenHours = betOpenHoursBefore.coerceIn(0, 168)
+        val updated = boardConfig.value.copy(
+            betCutoffMode = safeMode,
+            betCutoffMinutes = safeCutoff,
+            betOpenHoursBefore = safeOpenHours,
+            autoHideUntilOddsEdited = autoHideUntilOddsEdited,
+            autoPublishOnOddsEdit = autoPublishOnOddsEdit
+        )
+        val res = persistBoardConfig(updated)
+        if (res.isSuccess) {
+            logAuditAsync(
+                "Updated football bet window settings",
+                "board",
+                "board_config",
+                "",
+                "mode=$safeMode cutoff=${updated.effectiveCutoffMinutes()}m open=${safeOpenHours}h autoHide=$autoHideUntilOddsEdited autoPub=$autoPublishOnOddsEdit"
+            )
+        }
+        res
+    }
+
+    fun setMatchVisibility(matchId: String, isPublic: Boolean) = runAction(
+        if (isPublic) "ပွဲစဉ်ကို Customer များထံ ဖွင့်ပြပြီးပါပြီ"
+        else "ပွဲစဉ်ကို Customer များထံမှ ဝှက်ထားပြီးပါပြီ"
+    ) {
+        val vis = if (isPublic) "public" else "hidden"
+        val res = repository.setMatchVisibility(matchId, vis)
+        if (res.isSuccess) {
+            logAuditAsync("Updated match visibility", "board", matchId, "", vis)
+            triggerAutoTwoWayPushIfEnabled()
+        }
+        res
+    }
+
+    fun publishHiddenMatches(boardSource: String? = null) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val res = repository.publishAllHiddenMatches(boardSource)
+                res.onSuccess { count ->
+                    if (count > 0) {
+                        _events.emit("ဝှက်ထားသော ပွဲစဉ် $count ပွဲကို Customer များထံ ဖွင့်ပြပြီးပါပြီ")
+                        logAuditAsync("Published hidden matches", "board", boardSource ?: "all", "", "Count=$count")
+                        triggerAutoTwoWayPushIfEnabled()
+                    } else {
+                        _events.emit("ဝှက်ထားသော ပွဲစဉ် မရှိပါ")
+                    }
+                }.onFailure { err ->
+                    _events.emit(err.localizedMessage ?: "ဖွင့်ပြမှု မအောင်မြင်ပါ")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     fun toggleAutoSyncDailyMatches(enabled: Boolean) = runAction(
         if (enabled) "ပွဲရှိသည့်နေ့တိုင်း အလိုအလျောက်ထည့်ခြင်း ဖွင့်ပြီးပါပြီ"
         else "အလိုအလျောက်ပွဲစဉ်ထည့်ခြင်း ပိတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = enabled,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
-        )
+        val updated = boardConfig.value.copy(autoSyncDailyMatches = enabled)
+        val res = persistBoardConfig(updated)
         if (res.isSuccess && enabled) {
-            repository.syncDailyMatchesFromFeed(feedService, listOf(0, 1), cur.copy(autoSyncDailyMatches = true))
+            repository.syncDailyMatchesFromFeed(feedService, listOf(0, 1), updated)
         }
         res
     }
@@ -2176,21 +2265,8 @@ class MainViewModel(
         if (enabled) "တိုက်ရိုက်ရလဒ် အလိုအလျောက်ချိတ်ဆက်ခြင်း ဖွင့်ပြီးပါပြီ"
         else "တိုက်ရိုက်ရလဒ် အလိုအလျောက်ချိတ်ဆက်ခြင်း ပိတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = enabled,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
-        )
+        val updated = boardConfig.value.copy(autoSyncLiveResults = enabled)
+        val res = persistBoardConfig(updated)
         if (res.isSuccess && enabled) {
             repository.syncLiveMatchResults(feedService)
             repository.reconcileStaleMatches(feedService)
@@ -2202,23 +2278,10 @@ class MainViewModel(
         if (enabled) "1xBET အလိုအလျောက် ကြေးထည့်စနစ် ဖွင့်ပြီးပါပြီ"
         else "1xBET အလိုအလျောက် ကြေးထည့်စနစ် ပိတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = enabled,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
-        )
+        val updated = boardConfig.value.copy(autoSyncOneExpress = enabled)
+        val res = persistBoardConfig(updated)
         if (res.isSuccess && enabled) {
-            repository.syncBoardMatchesFromFeed("one_express", feedService, listOf(0, 1), cur.copy(autoSyncOneExpress = true))
+            repository.syncBoardMatchesFromFeed("one_express", feedService, listOf(0, 1), updated)
         }
         res
     }
@@ -2227,23 +2290,10 @@ class MainViewModel(
         if (enabled) "555 Mix အလိုအလျောက် ကြေးထည့်စနစ် ဖွင့်ပြီးပါပြီ"
         else "555 Mix အလိုအလျောက် ကြေးထည့်စနစ် ပိတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = enabled,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
-        )
+        val updated = boardConfig.value.copy(autoSyncFiveFiveFive = enabled)
+        val res = persistBoardConfig(updated)
         if (res.isSuccess && enabled) {
-            repository.syncBoardMatchesFromFeed("five_five_five", feedService, listOf(0, 1), cur.copy(autoSyncFiveFiveFive = true))
+            repository.syncBoardMatchesFromFeed("five_five_five", feedService, listOf(0, 1), updated)
         }
         res
     }
@@ -2251,20 +2301,7 @@ class MainViewModel(
     fun saveAllowedLeagues(leagues: List<String>) = runAction("ဖွင့်လှစ်မည့် ဘောလုံးဖလား/လိဂ် စာရင်း သိမ်းဆည်းပြီးပါပြီ") {
         val cur = boardConfig.value
         val updatedConfig = cur.copy(allowedLeagues = leagues)
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = leagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
-        )
+        val res = persistBoardConfig(updatedConfig)
         if (res.isSuccess) {
             logAuditAsync("Updated allowed leagues", "board", "board_config", "", "${leagues.size} leagues")
             val effectiveLeagues = FootballFeedService.resolveEffectiveAllowedLeagues(leagues)
@@ -2320,22 +2357,13 @@ class MainViewModel(
         if (dateIso.isBlank()) "ရက်စွဲအားလုံး ပြသရန် ပြောင်းလဲပြီးပါပြီ"
         else "$dateIso ရက်စွဲပွဲစဉ်များသာ ပြသရန် သတ်မှတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
         val cleanSingle = dateIso.trim()
         val updatedDates = if (cleanSingle.isBlank()) emptyList() else listOf(cleanSingle)
-        repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = cleanSingle,
-            activeMatchDates = updatedDates
+        persistBoardConfig(
+            boardConfig.value.copy(
+                activeMatchDateFilter = cleanSingle,
+                activeMatchDates = updatedDates
+            )
         )
     }
 
@@ -2343,21 +2371,12 @@ class MainViewModel(
         if (dates.isEmpty()) "ရက်စွဲအားလုံး (MMT) ပြသရန် ပြောင်းလဲပြီးပါပြီ"
         else "ရွေးချယ်ထားသော ${dates.size} ရက်စာ ပွဲစဉ်များသာ ပြသရန် သတ်မှတ်ပြီးပါပြီ"
     ) {
-        val cur = boardConfig.value
         val cleanDates = dates.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = cur.googleSheetCsvUrl,
-            googleSheetEditUrl = cur.googleSheetEditUrl,
-            googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-            autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-            activeMatchDateFilter = if (cleanDates.size == 1) cleanDates.first() else "",
-            activeMatchDates = cleanDates
+        persistBoardConfig(
+            boardConfig.value.copy(
+                activeMatchDateFilter = if (cleanDates.size == 1) cleanDates.first() else "",
+                activeMatchDates = cleanDates
+            )
         )
     }
 
@@ -2372,22 +2391,15 @@ class MainViewModel(
         webhookUrl: String,
         autoTwoWaySync: Boolean
     ) = runAction("Google Sheet Link နှင့် Two-Way Sync ဆက်တင် သိမ်းဆည်းပြီးပါပြီ") {
-        val cur = boardConfig.value
         val normalizedCsv = FootballFeedService.normalizeGoogleSheetCsvUrl(sheetUrl)
         val normalizedEdit = FootballFeedService.normalizeGoogleSheetEditUrl(sheetUrl)
-        val res = repository.saveBoardConfig(
-            autoSyncDailyMatches = cur.autoSyncDailyMatches,
-            autoSyncLiveResults = cur.autoSyncLiveResults,
-            lastSyncedDate = cur.lastSyncedDate,
-            allowedLeagues = cur.allowedLeagues,
-            autoSyncOneExpress = cur.autoSyncOneExpress,
-            autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-            googleSheetCsvUrl = normalizedCsv,
-            googleSheetEditUrl = normalizedEdit,
-            googleSheetWebhookUrl = webhookUrl.trim(),
-            autoTwoWaySheetSync = autoTwoWaySync,
-            activeMatchDateFilter = cur.activeMatchDateFilter,
-            activeMatchDates = cur.activeMatchDates
+        val res = persistBoardConfig(
+            boardConfig.value.copy(
+                googleSheetCsvUrl = normalizedCsv,
+                googleSheetEditUrl = normalizedEdit,
+                googleSheetWebhookUrl = webhookUrl.trim(),
+                autoTwoWaySheetSync = autoTwoWaySync
+            )
         )
         if (res.isSuccess) {
             logAuditAsync("Saved Google Sheet two-way sync URL", "board", "board_config")
@@ -2403,19 +2415,11 @@ class MainViewModel(
                 val normalizedEdit = FootballFeedService.normalizeGoogleSheetEditUrl(csvUrl)
                 val cur = boardConfig.value
                 if (normalizedUrl.isNotBlank() && (normalizedUrl != cur.googleSheetCsvUrl || normalizedEdit != cur.googleSheetEditUrl)) {
-                    repository.saveBoardConfig(
-                        autoSyncDailyMatches = cur.autoSyncDailyMatches,
-                        autoSyncLiveResults = cur.autoSyncLiveResults,
-                        lastSyncedDate = cur.lastSyncedDate,
-                        allowedLeagues = cur.allowedLeagues,
-                        autoSyncOneExpress = cur.autoSyncOneExpress,
-                        autoSyncFiveFiveFive = cur.autoSyncFiveFiveFive,
-                        googleSheetCsvUrl = normalizedUrl,
-                        googleSheetEditUrl = normalizedEdit,
-                        googleSheetWebhookUrl = cur.googleSheetWebhookUrl,
-                        autoTwoWaySheetSync = cur.autoTwoWaySheetSync,
-                        activeMatchDateFilter = cur.activeMatchDateFilter,
-                        activeMatchDates = cur.activeMatchDates
+                    persistBoardConfig(
+                        cur.copy(
+                            googleSheetCsvUrl = normalizedUrl,
+                            googleSheetEditUrl = normalizedEdit
+                        )
                     )
                 }
                 val fetchRes = feedService.fetchGoogleSheetCsvMatches(normalizedUrl)
@@ -2709,7 +2713,8 @@ class MainViewModel(
         oneExpressKyay: String? = null,
         fiveFiveFiveKyay: String? = null,
         oneXBetOdds: OneXBetOddsSpec? = null,
-        matchDate: String? = null
+        matchDate: String? = null,
+        visibility: String? = null
     ) {
         viewModelScope.launch {
             _busy.value = true
@@ -2730,7 +2735,8 @@ class MainViewModel(
                     oneExpressKyay = oneExpressKyay,
                     fiveFiveFiveKyay = fiveFiveFiveKyay,
                     oneXBetOdds = oneXBetOdds,
-                    matchDate = matchDate
+                    matchDate = matchDate,
+                    visibility = visibility
                 )
                 res.onSuccess {
                     logAuditAsync("Updated match", "board", matchId, "$homeTeam vs $awayTeam", "$status ($homeScore-$awayScore)")
@@ -3097,7 +3103,8 @@ class MainViewModel(
         overOdds: Double,
         underOdds: Double,
         bodyOdds: Double,
-        goalOdds: Double
+        goalOdds: Double,
+        visibility: String? = null
     ) = runAction("ဇယားအချက်အလက် တိုက်ရိုက်သိမ်းဆည်းပြီးပါပြီ") {
         val res = repository.updateMatchFromSheetRow(
             match = match,
@@ -3116,7 +3123,8 @@ class MainViewModel(
             overOdds = overOdds,
             underOdds = underOdds,
             bodyOdds = bodyOdds,
-            goalOdds = goalOdds
+            goalOdds = goalOdds,
+            visibility = visibility
         )
         if (res.isSuccess) {
             logAuditAsync("Updated match via A-P sheet table", "board", match.id, "$homeTeam vs $awayTeam", boardSource)

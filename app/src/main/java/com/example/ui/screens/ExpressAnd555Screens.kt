@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,8 +100,10 @@ import com.example.data.model.SportMatch
 import com.example.data.model.SystemGameConfig
 import com.example.data.model.UiState
 import com.example.data.network.FootballFeedService
+import com.example.data.util.MatchBetWindowState
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.AdminCalendarDateBar
+import com.example.ui.components.AdminFootballCutoffAndVisibilityCard
 import com.example.ui.components.AdminLeagueHideBarSection
 import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
@@ -120,6 +125,7 @@ import com.example.ui.components.OneXBetLeagueHideBarHeader
 import com.example.ui.components.OneXBetRoyalBlue
 import com.example.ui.components.OneXBetScreenshotMatchCard
 import com.example.ui.components.OneXBetSectionHeader
+import com.example.ui.components.OneXBetSlateInk
 import com.example.ui.components.OneXBetStripBlue
 import com.example.ui.components.PauseStatusBannerCard
 import com.example.ui.components.ScreenshotMatchRowCard
@@ -217,12 +223,22 @@ fun ExpressOddsOrderScreen(
         isIndividuallyDisabled
     val timeBucket = nowMs / 10_000L
 
-    val openMatches = remember(matchesState, boardMode, boardConfig.allowedLeagues, adminActiveDates, timeBucket) {
+    val openMatches = remember(
+        matchesState,
+        boardMode,
+        boardConfig.allowedLeagues,
+        boardConfig.betCutoffMode,
+        boardConfig.betCutoffMinutes,
+        boardConfig.betOpenHoursBefore,
+        adminActiveDates,
+        timeBucket
+    ) {
         val allOpen = when (matchesState) {
             is UiState.Success -> matchesState.data.filter { m ->
+                val st = MyanmarTimeUtil.matchBetWindowState(m, nowMs, boardConfig)
                 val boardOk = m.boardSource == boardMode &&
                     m.visibility == "public" &&
-                    MyanmarTimeUtil.isMatchBettable(m, nowMs)
+                    (st == MatchBetWindowState.OPEN || st == MatchBetWindowState.CUTOFF_CLOSED)
                 if (!boardOk) return@filter false
                 if (adminActiveDates.isEmpty()) true
                 else {
@@ -236,9 +252,12 @@ fun ExpressOddsOrderScreen(
         FootballFeedService.filterMatchesForBoard(allOpen, boardConfig.allowedLeagues)
     }
 
-    LaunchedEffect(openMatches) {
-        val validIds = openMatches.map { it.id }.toSet()
-        val staleKeys = selectedPicks.keys.filter { it !in validIds }
+    LaunchedEffect(openMatches, timeBucket, boardConfig) {
+        val validBettableIds = openMatches
+            .filter { MyanmarTimeUtil.isMatchBettable(it, nowMs, boardConfig) }
+            .map { it.id }
+            .toSet()
+        val staleKeys = selectedPicks.keys.filter { it !in validBettableIds }
         staleKeys.forEach { selectedPicks.remove(it) }
     }
 
@@ -293,7 +312,10 @@ fun ExpressOddsOrderScreen(
     val scheduledScanAtMs = remember(earliestKickoffMs) {
         if (earliestKickoffMs > 0L) earliestKickoffMs + (135L * 60_000L) else 0L
     }
-    val hasExpiredPick = earliestKickoffMs in 1L..nowMs
+    val hasExpiredPick = selectedPicks.keys.any { pickId ->
+        val m = openMatches.firstOrNull { it.id == pickId }
+        m == null || !MyanmarTimeUtil.isMatchBettable(m, nowMs, boardConfig)
+    }
     val minSelections = if (isParlay) bettingConfig.minParlayLegs.coerceIn(2, 12) else 1
     val maxSelections = if (isParlay) bettingConfig.maxParlayLegs.coerceIn(minSelections, 20) else 1
     val minAllowedStake = if (isParlay) {
@@ -651,13 +673,30 @@ fun ExpressOddsOrderScreen(
                                 contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
                             item(key = "hide_bar_express_table") {
+                                val cutoffMins = boardConfig.effectiveCutoffMinutes()
+                                val openHrs = boardConfig.effectiveOpenHoursBefore()
+                                val windowSuffix = buildString {
+                                    if (cutoffMins > 0) append(" • ပိတ်: ${cutoffMins}m")
+                                    if (openHrs > 0) append(" • ဖွင့်: ${openHrs}h")
+                                }
                                 if (isOneExpress) {
-                                    OneXBetSectionHeader(
-                                        isVisible = showBoardTable,
-                                        matchCount = filteredMatches.size,
-                                        onToggle = { showBoardTable = !showBoardTable },
-                                        testTag = "hide_bar_express_${boardMode}_list"
-                                    )
+                                    Column {
+                                        OneXBetSectionHeader(
+                                            isVisible = showBoardTable,
+                                            matchCount = filteredMatches.size,
+                                            onToggle = { showBoardTable = !showBoardTable },
+                                            testTag = "hide_bar_express_${boardMode}_list"
+                                        )
+                                        if (cutoffMins > 0 || openHrs > 0) {
+                                            Text(
+                                                text = "MMT$windowSuffix",
+                                                color = OneXBetSlateInk,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                 } else {
                                     Row(
                                         modifier = Modifier
@@ -670,9 +709,12 @@ fun ExpressOddsOrderScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "ပွဲစဉ် (${filteredMatches.size}) • MMT",
+                                            text = "ပွဲစဉ် (${filteredMatches.size}) • MMT$windowSuffix",
                                             color = Color(0xFFD1D5DB),
-                                            style = MaterialTheme.typography.labelMedium
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             TextButton(
@@ -718,7 +760,7 @@ fun ExpressOddsOrderScreen(
                                         items(leagueMatches, key = { it.id }) { match ->
                                             val currentPick = selectedPicks[match.id]
                                             val handleSelect: (String, Double, String) -> Unit = { label, odds, pickKey ->
-                                                if (!isFootballPaused && MyanmarTimeUtil.isMatchBettable(match, nowMs)) {
+                                                if (!isFootballPaused && MyanmarTimeUtil.isMatchBettable(match, nowMs, boardConfig)) {
                                                     if (currentPick?.pickKey == pickKey) {
                                                         selectedPicks.remove(match.id)
                                                     } else {
@@ -737,6 +779,7 @@ fun ExpressOddsOrderScreen(
                                                     selectedPickKey = currentPick?.pickKey,
                                                     onShowInfo = { infoMatch = match },
                                                     nowMs = nowMs,
+                                                    boardConfig = boardConfig,
                                                     onShowH2H = {
                                                         h2hMatch = match
                                                         onFetchH2H(match)
@@ -749,6 +792,7 @@ fun ExpressOddsOrderScreen(
                                                     selectedPickKey = currentPick?.pickKey,
                                                     onShowInfo = { infoMatch = match },
                                                     nowMs = nowMs,
+                                                    boardConfig = boardConfig,
                                                     onShowH2H = {
                                                         h2hMatch = match
                                                         onFetchH2H(match)
@@ -890,6 +934,34 @@ fun AdminExpressBoardTab(
         fiveFiveFiveKyay: String?,
         oneXBetOdds: com.example.data.model.OneXBetOddsSpec?,
         matchDate: String
+    ) -> Unit)? = null,
+    onSaveFootballBettingWindowSettings: (
+        betCutoffMode: String,
+        betCutoffMinutes: Int,
+        betOpenHoursBefore: Int,
+        autoHideUntilOddsEdited: Boolean,
+        autoPublishOnOddsEdit: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
+    onSetMatchVisibility: (matchId: String, isPublic: Boolean) -> Unit = { _, _ -> },
+    onPublishHiddenMatches: (boardSource: String?) -> Unit = {},
+    onUpdateMatchDetailsWithDateAndVisibility: ((
+        matchId: String,
+        league: String,
+        homeTeam: String,
+        awayTeam: String,
+        kickoffLabel: String,
+        handicapLine: String,
+        goalLine: String,
+        bodyOdds: Double,
+        goalOdds: Double,
+        status: String,
+        homeScore: Long,
+        awayScore: Long,
+        oneExpressKyay: String?,
+        fiveFiveFiveKyay: String?,
+        oneXBetOdds: com.example.data.model.OneXBetOddsSpec?,
+        matchDate: String,
+        visibility: String
     ) -> Unit)? = null
 ) {
     val isOneExpress = boardMode == "one_express"
@@ -1195,6 +1267,61 @@ fun AdminExpressBoardTab(
             }
         }
 
+        // Cutoff Time & Customer Auto-Hide Settings Card
+        item {
+            AdminFootballCutoffAndVisibilityCard(
+                boardConfig = boardConfig,
+                busy = busy,
+                accentColor = accent,
+                testTagPrefix = "express_${boardMode}",
+                onSaveSettings = onSaveFootballBettingWindowSettings
+            )
+        }
+
+        val hiddenExpressCount = boardMatches.count { it.visibility == "hidden" }
+        if (hiddenExpressCount > 0) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3B1D1D)),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
+                            Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Customer ဝှက်ထားသော $boardTitle $hiddenExpressCount ပွဲရှိသည်",
+                                color = Color(0xFFFEE2E2),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Button(
+                            onClick = { onPublishHiddenMatches(boardMode) },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = InkDark),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("publish_all_hidden_$boardMode")
+                        ) {
+                            Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // Manual Add Match + Sheet/Excel Sync Buttons
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1456,7 +1583,26 @@ fun AdminExpressBoardTab(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        StatusBadge(status = m.status)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (m.visibility == "hidden") {
+                                                Surface(
+                                                    color = Color(0xFFFEF3C7),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Customer ဝှက်",
+                                                        color = Color(0xFF92400E),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            StatusBadge(status = m.status)
+                                        }
                                     }
                                     if (isExpiredOpen) {
                                         Spacer(Modifier.height(4.dp))
@@ -1551,22 +1697,51 @@ fun AdminExpressBoardTab(
                                         } else {
                                             Spacer(Modifier.width(1.dp))
                                         }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            OutlinedButton(
-                                                onClick = { editingMatch = m },
-                                                modifier = Modifier.testTag("edit_express_match_${m.id}")
-                                            ) {
-                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("ပြုပြင် / ရလဒ်ထည့်")
-                                            }
-                                            Spacer(Modifier.width(6.dp))
-                                            IconButton(
-                                                onClick = { deleteConfirmMatch = m },
-                                                modifier = Modifier.testTag("delete_express_match_${m.id}")
-                                            ) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete Match", tint = Color(0xFFB91C1C))
-                                            }
+                                        val isPublicMatch = m.visibility != "hidden"
+                                        FilterChip(
+                                            selected = isPublicMatch,
+                                            enabled = !busy,
+                                            onClick = { onSetMatchVisibility(m.id, !isPublicMatch) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isPublicMatch) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = if (isPublicMatch) "Customer ပြ" else "ဝှက်ထား",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("vis_express_match_${m.id}")
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { editingMatch = m },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("edit_express_match_${m.id}")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("ပြုပြင် / ရလဒ်ထည့်")
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        IconButton(
+                                            onClick = { deleteConfirmMatch = m },
+                                            modifier = Modifier.testTag("delete_express_match_${m.id}")
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Match", tint = Color(0xFFB91C1C))
                                         }
                                     }
                                 }
@@ -1611,6 +1786,7 @@ fun AdminExpressBoardTab(
         EditMatchResultDialog(
             match = match,
             boardMode = boardMode,
+            autoPublishOnOddsEdit = boardConfig.autoPublishOnOddsEdit,
             onDismiss = { editingMatch = null },
             onUpdate = { league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds, status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds ->
                 onUpdateMatchDetails(
@@ -1630,6 +1806,27 @@ fun AdminExpressBoardTab(
                         match.id, league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds,
                         status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds
                     )
+                }
+                editingMatch = null
+            },
+            onUpdateWithDateAndVisibility = { league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds, status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds, mDate, vis ->
+                if (onUpdateMatchDetailsWithDateAndVisibility != null) {
+                    onUpdateMatchDetailsWithDateAndVisibility(
+                        match.id, league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds,
+                        status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds, mDate, vis
+                    )
+                } else if (onUpdateMatchDetailsWithDate != null) {
+                    onUpdateMatchDetailsWithDate(
+                        match.id, league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds,
+                        status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds, mDate
+                    )
+                    onSetMatchVisibility(match.id, vis == "public")
+                } else {
+                    onUpdateMatchDetails(
+                        match.id, league, home, away, kickoff, handicap, goalLine, bodyOdds, goalOdds,
+                        status, hScore, aScore, oneExpKyay, fffKyay, xBetOdds
+                    )
+                    onSetMatchVisibility(match.id, vis == "public")
                 }
                 editingMatch = null
             },

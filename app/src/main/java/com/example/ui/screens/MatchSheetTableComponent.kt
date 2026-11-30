@@ -202,6 +202,26 @@ fun AdminMatchSheetTableTab(
         fiveFiveFiveKyay: String,
         oneXBetOdds: OneXBetOddsSpec?,
         matchDate: String
+    ) -> Unit)? = null,
+    onUpdateMatchFromSheetRowWithVisibility: ((
+        match: SportMatch,
+        boardSource: String,
+        homeScore: Long,
+        awayScore: Long,
+        league: String,
+        homeTeam: String,
+        awayTeam: String,
+        kickoffLabel: String,
+        handicapLine: String,
+        goalLine: String,
+        win1Odds: Double,
+        drawOdds: Double,
+        win2Odds: Double,
+        overOdds: Double,
+        underOdds: Double,
+        bodyOdds: Double,
+        goalOdds: Double,
+        visibility: String
     ) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -590,9 +610,16 @@ fun AdminMatchSheetTableTab(
                 ) {
                     itemsIndexed(filteredMatches, key = { _, m -> m.id }) { idx, m ->
                         val rowNum = idx + 2
-                        val rowBg = if (idx % 2 == 0) Color(0xFF0B1220) else Color(0xFF111B2E)
+                        val isHiddenMatch = m.visibility == "hidden"
+                        val rowBg = when {
+                            isHiddenMatch -> Color(0xFF2B1D1D)
+                            idx % 2 == 0 -> Color(0xFF0B1220)
+                            else -> Color(0xFF111B2E)
+                        }
+                        val sourceLabel = MatchSheetCsvCodec.formatBoardSourceDisplay(m.boardSource) +
+                            if (isHiddenMatch) " (ဝှက်)" else ""
                         val vals = listOf(
-                            MatchSheetCsvCodec.formatBoardSourceDisplay(m.boardSource),
+                            sourceLabel,
                             m.homeScore.toString(),
                             m.awayScore.toString(),
                             m.league,
@@ -617,13 +644,21 @@ fun AdminMatchSheetTableTab(
                                 .clickable { editingRowMatch = m }
                                 .testTag("sheet_row_${m.id}")
                         ) {
-                            SheetCell(rowNum.toString(), 42.dp, Color(0xFF94A3B8), bg = Color(0xFF1E293B), bold = true, centered = true)
+                            SheetCell(
+                                text = if (isHiddenMatch) "$rowNum*" else rowNum.toString(),
+                                width = 42.dp,
+                                textColor = if (isHiddenMatch) Color(0xFFFCA5A5) else Color(0xFF94A3B8),
+                                bg = if (isHiddenMatch) Color(0xFF451A1A) else Color(0xFF1E293B),
+                                bold = true,
+                                centered = true
+                            )
                             vals.forEachIndexed { colIdx, cellText ->
                                 val colDef = SHEET_COLUMNS[colIdx]
                                 val cellColor = when (colIdx) {
-                                    0 -> when (m.boardSource) {
-                                        "one_express" -> Color(0xFF38BDF8)
-                                        "five_five_five" -> Color(0xFFFBBF24)
+                                    0 -> when {
+                                        isHiddenMatch -> Color(0xFFFCA5A5)
+                                        m.boardSource == "one_express" -> Color(0xFF38BDF8)
+                                        m.boardSource == "five_five_five" -> Color(0xFFFBBF24)
                                         else -> Color(0xFF6EE7B7)
                                     }
                                     1, 2 -> Color(0xFFFDE68A)
@@ -648,10 +683,15 @@ fun AdminMatchSheetTableTab(
     editingRowMatch?.let { m ->
         SheetRowEditorDialog(
             match = m,
+            autoPublishOnOddsEdit = boardConfig.autoPublishOnOddsEdit,
             onDismiss = { editingRowMatch = null },
-            onSave = { boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go ->
+            onSave = { boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go, vis ->
                 editingRowMatch = null
-                onUpdateMatchFromSheetRow(m, boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go)
+                if (onUpdateMatchFromSheetRowWithVisibility != null) {
+                    onUpdateMatchFromSheetRowWithVisibility(m, boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go, vis)
+                } else {
+                    onUpdateMatchFromSheetRow(m, boardSrc, hs, ascore, lg, ht, at, ko, hcp, gl, w1, dr, w2, ov, un, bo, go)
+                }
             }
         )
     }
@@ -898,6 +938,7 @@ private fun SheetCell(
 @Composable
 private fun SheetRowEditorDialog(
     match: SportMatch,
+    autoPublishOnOddsEdit: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (
         boardSource: String,
@@ -915,7 +956,8 @@ private fun SheetRowEditorDialog(
         overOdds: Double,
         underOdds: Double,
         bodyOdds: Double,
-        goalOdds: Double
+        goalOdds: Double,
+        visibility: String
     ) -> Unit
 ) {
     var boardSource by remember(match.id) { mutableStateOf(match.boardSource) }
@@ -934,6 +976,9 @@ private fun SheetRowEditorDialog(
     var un by remember(match.id) { mutableStateOf(match.underOdds.toString()) }
     var bodyOdds by remember(match.id) { mutableStateOf(match.bodyOdds.toString()) }
     var goalOdds by remember(match.id) { mutableStateOf(match.goalOdds.toString()) }
+    var isPublicVisibility by remember(match.id, autoPublishOnOddsEdit) {
+        mutableStateOf(if (match.visibility == "hidden") autoPublishOnOddsEdit else true)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -949,6 +994,25 @@ private fun SheetRowEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Customer ထံ ဖွင့်ပြမည် (Public)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isPublicVisibility) "သိမ်းဆည်းပြီးသည်နှင့် Customer မြင်ရမည်" else "Customer ထံ ဝှက်ထားမည်",
+                            color = InkMuted,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = isPublicVisibility,
+                        onCheckedChange = { isPublicVisibility = it },
+                        modifier = Modifier.testTag("sheet_row_visibility_switch")
+                    )
+                }
                 Text("Col A: ကြေးအမျိုးအစား", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("one_express" to "1xBET", "five_five_five" to "555 Mix", "standard" to "Standard").forEach { (src, lbl) ->
@@ -1007,7 +1071,8 @@ private fun SheetRowEditorDialog(
                         ov.toDoubleOrNull() ?: match.overOdds,
                         un.toDoubleOrNull() ?: match.underOdds,
                         bodyOdds.toDoubleOrNull() ?: KyayFormatter.LOTAYA_STANDARD_BODY_ODDS,
-                        goalOdds.toDoubleOrNull() ?: KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS
+                        goalOdds.toDoubleOrNull() ?: KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS,
+                        if (isPublicVisibility) "public" else "hidden"
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = PitchEmeraldDark),
