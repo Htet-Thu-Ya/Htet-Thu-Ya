@@ -2901,13 +2901,13 @@ fun AdminFootballCutoffAndVisibilityCard(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "Auto-Sync ပွဲသစ်များ ကြေးမပြင်ခင် Customer ဝှက်ထားမည်",
+                            text = "Auto-Sync ပွဲသစ်များ Customer မမြင်ရအောင် ပိတ်ထားမည်",
                             color = Color.White,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "ON ထားပါက Auto-Sync ဖြင့်ဝင်လာသော ပွဲသစ်များ Customer မမြင်ရသေးဘဲ Admin က ကြေးပြင်/ဖွင့်ပေးမှသာ မြင်ရမည်",
+                            text = "ON ထားပါက Auto-Sync ဖြင့်ဝင်လာသော ပွဲသစ်များသည် ပိတ်ထား/ဝှက်ထားမည်ဖြစ်ပြီး Admin က ကြေးပြင်ပြီး အဖွင့်ခလုပ်နှိပ်မှသာ Customer မြင်ရမည်",
                             color = Color(0xFFB4C8BE),
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -2938,7 +2938,7 @@ fun AdminFootballCutoffAndVisibilityCard(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "ON ထားပါက ဝှက်ထားသောပွဲကို ပြင်ဆင် Save နှိပ်လိုက်သည်နှင့် Public အလိုအလျောက်ဖွင့်ပေးမည်",
+                            text = "OFF ထားပါက ကြေးပြင်သိမ်းဆည်းပြီးနောက် အဖွင့်ခလုပ်နှိပ်မှသာ Customer ဘက်တွင် မြင်ရမည်",
                             color = Color(0xFFB4C8BE),
                             style = MaterialTheme.typography.labelSmall
                         )

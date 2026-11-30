@@ -2249,6 +2249,28 @@ class MainViewModel(
         }
     }
 
+    fun hideAllBoardMatches(boardSource: String? = null) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val res = repository.hideAllPublicMatches(boardSource)
+                res.onSuccess { count ->
+                    if (count > 0) {
+                        _events.emit("ပွဲစဉ် $count ပွဲကို Customer ဘက်မှ ပိတ်/ဝှက်ထားပြီးပါပြီ")
+                        logAuditAsync("Hid board matches", "board", boardSource ?: "all", "", "Count=$count")
+                        triggerAutoTwoWayPushIfEnabled()
+                    } else {
+                        _events.emit("ပိတ်/ဝှက်ရန် ပွဲစဉ် မရှိပါ")
+                    }
+                }.onFailure { err ->
+                    _events.emit(err.localizedMessage ?: "ပိတ်/ဝှက်မှု မအောင်မြင်ပါ")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     fun toggleAutoSyncDailyMatches(enabled: Boolean) = runAction(
         if (enabled) "ပွဲရှိသည့်နေ့တိုင်း အလိုအလျောက်ထည့်ခြင်း ဖွင့်ပြီးပါပြီ"
         else "အလိုအလျောက်ပွဲစဉ်ထည့်ခြင်း ပိတ်ပြီးပါပြီ"

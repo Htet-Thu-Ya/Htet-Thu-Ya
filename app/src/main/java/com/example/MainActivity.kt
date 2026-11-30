@@ -636,6 +636,7 @@ private fun AuthenticatedRoot(
                             onSaveFootballBettingWindowSettings = vm::saveFootballBettingWindowSettings,
                             onSetMatchVisibility = vm::setMatchVisibility,
                             onPublishHiddenMatches = vm::publishHiddenMatches,
+                            onHideAllBoardMatches = vm::hideAllBoardMatches,
                             onUpdateMatchDetailsWithDateAndVisibility = { id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, matchDate, vis ->
                                 vm.updateMatchDetails(id, l, h, a, k, hand, goal, bOdds, gOdds, st, hs, ascore, oneExpKyay, fffKyay, xBetOdds, matchDate, vis)
                             },

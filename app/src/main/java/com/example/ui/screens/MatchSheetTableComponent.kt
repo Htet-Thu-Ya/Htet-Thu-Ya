@@ -977,7 +977,13 @@ private fun SheetRowEditorDialog(
     var bodyOdds by remember(match.id) { mutableStateOf(match.bodyOdds.toString()) }
     var goalOdds by remember(match.id) { mutableStateOf(match.goalOdds.toString()) }
     var isPublicVisibility by remember(match.id, autoPublishOnOddsEdit) {
-        mutableStateOf(if (match.visibility == "hidden") autoPublishOnOddsEdit else true)
+        mutableStateOf(
+            when {
+                match.visibility == "hidden" -> autoPublishOnOddsEdit
+                match.status == "closed" -> autoPublishOnOddsEdit
+                else -> true
+            }
+        )
     }
 
     AlertDialog(

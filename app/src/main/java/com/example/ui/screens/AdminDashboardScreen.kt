@@ -149,6 +149,7 @@ import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.AdminCalendarDateBar
 import com.example.ui.components.AdminFootballCutoffAndVisibilityCard
 import com.example.ui.components.AdminLeagueHideBarSection
+import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BrandLogoAvatar
 import com.example.ui.components.ConfirmAutoSyncDialog
 import com.example.ui.components.FullScreenReceiptDialog
@@ -332,6 +333,7 @@ fun AdminDashboardScreen(
     onSaveFootballBettingWindowSettings: (String, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onSetMatchVisibility: (String, Boolean) -> Unit = { _, _ -> },
     onPublishHiddenMatches: (String?) -> Unit = {},
+    onHideAllBoardMatches: (String?) -> Unit = {},
     onUpdateMatchDetailsWithDateAndVisibility: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String, String) -> Unit)? = null,
     onUpdateMatchFromSheetRowWithVisibility: ((SportMatch, String, Long, Long, String, String, String, String, String, String, Double, Double, Double, Double, Double, Double, Double, String) -> Unit)? = null,
     onSync2D3DFromApiNow: () -> Unit = {},
@@ -825,6 +827,7 @@ fun AdminDashboardScreen(
                         onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
                         onSetMatchVisibility = onSetMatchVisibility,
                         onPublishHiddenMatches = onPublishHiddenMatches,
+                        onHideAllBoardMatches = onHideAllBoardMatches,
                         onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.ONE_EXPRESS -> AdminExpressBoardTab(
@@ -858,6 +861,7 @@ fun AdminDashboardScreen(
                         onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
                         onSetMatchVisibility = onSetMatchVisibility,
                         onPublishHiddenMatches = onPublishHiddenMatches,
+                        onHideAllBoardMatches = onHideAllBoardMatches,
                         onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.FIVE_FIVE_FIVE -> AdminExpressBoardTab(
@@ -891,6 +895,7 @@ fun AdminDashboardScreen(
                         onSaveFootballBettingWindowSettings = onSaveFootballBettingWindowSettings,
                         onSetMatchVisibility = onSetMatchVisibility,
                         onPublishHiddenMatches = onPublishHiddenMatches,
+                        onHideAllBoardMatches = onHideAllBoardMatches,
                         onUpdateMatchDetailsWithDateAndVisibility = onUpdateMatchDetailsWithDateAndVisibility
                     )
                     AdminTabKey.SHEET_TABLE -> AdminMatchSheetTableTab(
@@ -2371,6 +2376,7 @@ private fun AdminBoardTab(
     onSaveFootballBettingWindowSettings: (String, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onSetMatchVisibility: (String, Boolean) -> Unit = { _, _ -> },
     onPublishHiddenMatches: (String?) -> Unit = {},
+    onHideAllBoardMatches: (String?) -> Unit = {},
     onUpdateMatchDetailsWithDateAndVisibility: ((String, String, String, String, String, String, String, Double, Double, String, Long, Long, String?, String?, com.example.data.model.OneXBetOddsSpec?, String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -2587,44 +2593,78 @@ private fun AdminBoardTab(
             )
         }
 
-        val hiddenStandardCount = standardMatches.count { it.visibility == "hidden" }
-        if (hiddenStandardCount > 0) {
+        val hiddenStandardCount = standardMatches.count { it.status != "finished" && (it.visibility == "hidden" || it.status == "closed") }
+        val publicOpenStandardCount = standardMatches.count { it.status == "open" && it.visibility != "hidden" }
+        if (hiddenStandardCount > 0 || publicOpenStandardCount > 0) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3B1D1D)),
-                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.55f)),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hiddenStandardCount > 0) Color(0xFF3B1D1D) else DeepPitchElevated
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hiddenStandardCount > 0) Color(0xFFFCA5A5).copy(alpha = 0.55f)
+                        else PitchEmeraldDark.copy(alpha = 0.65f)
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        ) {
-                            Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (publicOpenStandardCount > 0) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (hiddenStandardCount > 0) Color(0xFFFCA5A5) else BoardGreenAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Customer ဝှက်ထားသော ပွဲစဉ် $hiddenStandardCount ပွဲရှိသည်",
-                                color = Color(0xFFFEE2E2),
+                                text = "Customer ပြ/ဖွင့်ထား: $publicOpenStandardCount ပွဲ • ပိတ်/ဝှက်ထား: $hiddenStandardCount ပွဲ",
+                                color = Color.White,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Button(
-                            onClick = { onPublishHiddenMatches("standard") },
-                            enabled = !busy,
-                            colors = ButtonDefaults.buttonColors(containerColor = ChampionshipGold, contentColor = InkDark),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("publish_all_hidden_standard")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold)
+                            if (publicOpenStandardCount > 0) {
+                                OutlinedButton(
+                                    onClick = { onHideAllBoardMatches("standard") },
+                                    enabled = !busy,
+                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("hide_all_public_standard")
+                                ) {
+                                    Text(
+                                        text = "အားလုံးပိတ်/ဝှက်မည်",
+                                        color = Color(0xFFFCA5A5),
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (hiddenStandardCount > 0) {
+                                Button(
+                                    onClick = { onPublishHiddenMatches("standard") },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ChampionshipGold, contentColor = InkDark),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("publish_all_hidden_standard")
+                                ) {
+                                    Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -2950,130 +2990,169 @@ private fun AdminBoardTab(
                     items(leagueMatches, key = { it.id }) { match ->
                         val resolvedKickoff = MyanmarTimeUtil.resolveMatchKickoffEpochMs(match, adminNowMs)
                         val isExpiredOpen = match.status == "open" && resolvedKickoff in 1L..adminNowMs
+                        val isPublishedAndOpen = match.status == "open" && match.visibility != "hidden"
+                        val toggleMatchOpenAndVisible: (Boolean) -> Unit = { shouldOpen ->
+                            val nextSt = if (shouldOpen) "open" else "closed"
+                            val nextVis = if (shouldOpen) "public" else "hidden"
+                            if (onUpdateMatchDetailsWithDateAndVisibility != null) {
+                                onUpdateMatchDetailsWithDateAndVisibility(
+                                    match.id, match.league, match.homeTeam, match.awayTeam,
+                                    match.kickoffLabel, match.handicapLine, match.goalLine,
+                                    match.bodyOdds, match.goalOdds, nextSt,
+                                    match.homeScore, match.awayScore, null, null, null,
+                                    match.matchDate, nextVis
+                                )
+                            } else {
+                                onSetMatchVisibility(match.id, shouldOpen)
+                            }
+                        }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = PearlCard),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().clickable { editingMatch = match }
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        TeamLogoAvatar(logoUrl = match.homeLogoUrl, teamName = match.homeTeam, size = 22.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        TeamLogoAvatar(logoUrl = match.homeLogoUrl, teamName = match.homeTeam, size = 24.dp)
                                         Text(
                                             text = "${match.homeTeam} vs ${match.awayTeam}",
                                             color = InkDark,
+                                            style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f, fill = false),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        TeamLogoAvatar(logoUrl = match.awayLogoUrl, teamName = match.awayTeam, size = 22.dp)
-                                    }
-                                    Text("${match.league} • ${match.kickoffLabel} (MMT)", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
-                                    Text("${match.handicapLine} • ဂိုး ${match.goalLine}", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
-                                    if (isExpiredOpen || match.visibility == "hidden") {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (match.visibility == "hidden") {
-                                                Surface(
-                                                    color = Color(0xFFFEF3C7),
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Customer ဝှက်",
-                                                        color = Color(0xFF92400E),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            if (isExpiredOpen) {
-                                                Surface(
-                                                    color = Color(0xFFFEE2E2),
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "အချိန်ကျော်/ပိတ်သင့် (MMT)",
-                                                        color = AdminCrimson,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    val isPublicMatch = match.visibility != "hidden"
-                                    FilterChip(
-                                        selected = isPublicMatch,
-                                        enabled = !busy,
-                                        onClick = { onSetMatchVisibility(match.id, !isPublicMatch) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (isPublicMatch) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = if (isPublicMatch) "Customer ပြ" else "ဝှက်ထား",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("vis_match_${match.id}")
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (match.status != "finished") {
-                                        val isOpenMatch = match.status == "open"
-                                        Switch(
-                                            checked = isOpenMatch,
-                                            enabled = !busy,
-                                            onCheckedChange = { shouldOpen ->
-                                                val nextSt = if (shouldOpen) "open" else "closed"
-                                                if (onUpdateMatchDetailsWithDate != null) {
-                                                    onUpdateMatchDetailsWithDate(
-                                                        match.id, match.league, match.homeTeam, match.awayTeam,
-                                                        match.kickoffLabel, match.handicapLine, match.goalLine,
-                                                        match.bodyOdds, match.goalOdds, nextSt,
-                                                        match.homeScore, match.awayScore, null, null, null, match.matchDate
-                                                    )
-                                                } else {
-                                                    onUpdateMatchDetails(
-                                                        match.id, match.league, match.homeTeam, match.awayTeam,
-                                                        match.kickoffLabel, match.handicapLine, match.goalLine,
-                                                        match.bodyOdds, match.goalOdds, nextSt,
-                                                        match.homeScore, match.awayScore, null, null, null
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("toggle_match_${match.id}")
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        StatusBadge(match.status)
-                                        if (match.status == "finished" || match.liveClock.isNotBlank()) {
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = "${match.homeScore} - ${match.awayScore} ${match.liveClock}".trim(),
-                                                color = if (match.status == "closed") AdminCrimson else InkDark,
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
+                                        TeamLogoAvatar(logoUrl = match.awayLogoUrl, teamName = match.awayTeam, size = 24.dp)
                                     }
                                     IconButton(
                                         onClick = { deletingMatch = match },
                                         modifier = Modifier.testTag("delete_match_${match.id}")
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete Match", tint = AdminCrimson)
+                                    }
+                                }
+                                Text(
+                                    text = "${match.league} • ${match.kickoffLabel} (MMT)",
+                                    color = InkMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${match.handicapLine} • ဂိုး ${match.goalLine}",
+                                        color = PitchEmeraldDark,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (match.status == "finished" || match.liveClock.isNotBlank()) {
+                                        Text(
+                                            text = "${match.homeScore} - ${match.awayScore} ${match.liveClock}".trim(),
+                                            color = if (match.status == "closed") AdminCrimson else InkDark,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                                if (isExpiredOpen) {
+                                    Surface(
+                                        color = Color(0xFFFEE2E2),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "အချိန်ကျော်/ပိတ်သင့် (MMT)",
+                                            color = AdminCrimson,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = Color(0xFFE5E7EB))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (match.status != "finished") {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Switch(
+                                                checked = isPublishedAndOpen,
+                                                enabled = !busy,
+                                                onCheckedChange = toggleMatchOpenAndVisible,
+                                                modifier = Modifier.testTag("toggle_match_${match.id}")
+                                            )
+                                            Surface(
+                                                color = if (isPublishedAndOpen) Color(0xFFD1FAE5) else Color(0xFFFEF3C7),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 36.dp)
+                                                    .clickable(enabled = !busy) { toggleMatchOpenAndVisible(!isPublishedAndOpen) }
+                                                    .testTag("vis_match_${match.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isPublishedAndOpen) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                        contentDescription = null,
+                                                        tint = if (isPublishedAndOpen) Color(0xFF065F46) else Color(0xFF92400E),
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (isPublishedAndOpen) "ဖွင့် • Customer ပြ" else "ပိတ် • ဝှက်ထား",
+                                                        color = if (isPublishedAndOpen) Color(0xFF065F46) else Color(0xFF92400E),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            StatusBadge(match.status)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { editingMatch = match },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("edit_match_${match.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("ကြေးပြင်", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
                                     }
                                 }
                             }

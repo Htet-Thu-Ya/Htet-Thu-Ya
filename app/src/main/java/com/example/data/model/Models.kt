@@ -507,8 +507,8 @@ data class BoardConfig(
     val betCutoffMode: String = "auto", // "auto" (5 mins before kickoff) | "manual"
     val betCutoffMinutes: Int = 5, // 0..180 mins before kickoff
     val betOpenHoursBefore: Int = 0, // 0 = open anytime once published; 1..168 hours before kickoff
-    val autoHideUntilOddsEdited: Boolean = false,
-    val autoPublishOnOddsEdit: Boolean = true,
+    val autoHideUntilOddsEdited: Boolean = true,
+    val autoPublishOnOddsEdit: Boolean = false,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

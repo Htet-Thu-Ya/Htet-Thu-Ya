@@ -944,6 +944,7 @@ fun AdminExpressBoardTab(
     ) -> Unit = { _, _, _, _, _ -> },
     onSetMatchVisibility: (matchId: String, isPublic: Boolean) -> Unit = { _, _ -> },
     onPublishHiddenMatches: (boardSource: String?) -> Unit = {},
+    onHideAllBoardMatches: (boardSource: String?) -> Unit = {},
     onUpdateMatchDetailsWithDateAndVisibility: ((
         matchId: String,
         league: String,
@@ -1278,44 +1279,73 @@ fun AdminExpressBoardTab(
             )
         }
 
-        val hiddenExpressCount = boardMatches.count { it.visibility == "hidden" }
-        if (hiddenExpressCount > 0) {
+        val hiddenExpressCount = boardMatches.count { it.status != "finished" && (it.visibility == "hidden" || it.status == "closed") }
+        val publicOpenExpressCount = boardMatches.count { it.status == "open" && it.visibility != "hidden" }
+        if (hiddenExpressCount > 0 || publicOpenExpressCount > 0) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3B1D1D)),
-                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.55f)),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hiddenExpressCount > 0) Color(0xFF3B1D1D) else DeepPitchElevated
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hiddenExpressCount > 0) Color(0xFFFCA5A5).copy(alpha = 0.55f)
+                        else accent.copy(alpha = 0.65f)
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        ) {
-                            Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (publicOpenExpressCount > 0) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (hiddenExpressCount > 0) Color(0xFFFCA5A5) else accent,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Customer ဝှက်ထားသော $boardTitle $hiddenExpressCount ပွဲရှိသည်",
-                                color = Color(0xFFFEE2E2),
+                                text = "$boardTitle — Customer ပြ/ဖွင့်ထား: $publicOpenExpressCount ပွဲ • ပိတ်/ဝှက်ထား: $hiddenExpressCount ပွဲ",
+                                color = Color.White,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Button(
-                            onClick = { onPublishHiddenMatches(boardMode) },
-                            enabled = !busy,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = InkDark),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("publish_all_hidden_$boardMode")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold)
+                            if (publicOpenExpressCount > 0) {
+                                OutlinedButton(
+                                    onClick = { onHideAllBoardMatches(boardMode) },
+                                    enabled = !busy,
+                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("hide_all_public_$boardMode")
+                                ) {
+                                    Text("အားလုံးပိတ်/ဝှက်မည်", color = Color(0xFFFCA5A5), fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                            if (hiddenExpressCount > 0) {
+                                Button(
+                                    onClick = { onPublishHiddenMatches(boardMode) },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = InkDark),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("publish_all_hidden_$boardMode")
+                                ) {
+                                    Text("အားလုံးဖွင့်မည်", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -1655,71 +1685,68 @@ fun AdminExpressBoardTab(
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     Spacer(Modifier.height(8.dp))
+                                    val isPublishedAndOpen = m.status == "open" && m.visibility != "hidden"
+                                    val toggleExpressOpenAndVisible: (Boolean) -> Unit = { shouldOpen ->
+                                        val nextSt = if (shouldOpen) "open" else "closed"
+                                        val nextVis = if (shouldOpen) "public" else "hidden"
+                                        if (onUpdateMatchDetailsWithDateAndVisibility != null) {
+                                            onUpdateMatchDetailsWithDateAndVisibility(
+                                                m.id, m.league, m.homeTeam, m.awayTeam, m.kickoffLabel,
+                                                m.handicapLine, m.goalLine, m.bodyOdds, m.goalOdds,
+                                                nextSt, m.homeScore, m.awayScore, null, null, null,
+                                                m.matchDate, nextVis
+                                            )
+                                        } else {
+                                            onSetMatchVisibility(m.id, shouldOpen)
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (m.status != "finished") {
-                                            val isOpenMatch = m.status == "open"
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Text(
-                                                    text = if (isOpenMatch) "ဖွင့်ထား" else "ပိတ်ထား",
-                                                    color = if (isOpenMatch) PitchEmeraldDark else AdminCrimson,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
                                                 Switch(
-                                                    checked = isOpenMatch,
+                                                    checked = isPublishedAndOpen,
                                                     enabled = !busy,
-                                                    onCheckedChange = { shouldOpen ->
-                                                        val nextSt = if (shouldOpen) "open" else "closed"
-                                                        if (onUpdateMatchDetailsWithDate != null) {
-                                                            onUpdateMatchDetailsWithDate(
-                                                                m.id, m.league, m.homeTeam, m.awayTeam, m.kickoffLabel,
-                                                                m.handicapLine, m.goalLine, m.bodyOdds, m.goalOdds,
-                                                                nextSt, m.homeScore, m.awayScore, null, null, null, m.matchDate
-                                                            )
-                                                        } else {
-                                                            onUpdateMatchDetails(
-                                                                m.id, m.league, m.homeTeam, m.awayTeam, m.kickoffLabel,
-                                                                m.handicapLine, m.goalLine, m.bodyOdds, m.goalOdds,
-                                                                nextSt, m.homeScore, m.awayScore, null, null, null
-                                                            )
-                                                        }
-                                                    },
+                                                    onCheckedChange = toggleExpressOpenAndVisible,
                                                     modifier = Modifier.testTag("toggle_express_match_${m.id}")
                                                 )
+                                                Surface(
+                                                    color = if (isPublishedAndOpen) Color(0xFFD1FAE5) else Color(0xFFFEF3C7),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 36.dp)
+                                                        .clickable(enabled = !busy) { toggleExpressOpenAndVisible(!isPublishedAndOpen) }
+                                                        .testTag("vis_express_match_${m.id}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isPublishedAndOpen) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                            contentDescription = null,
+                                                            tint = if (isPublishedAndOpen) Color(0xFF065F46) else Color(0xFF92400E),
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (isPublishedAndOpen) "ဖွင့် • Customer ပြ" else "ပိတ် • ဝှက်ထား",
+                                                            color = if (isPublishedAndOpen) Color(0xFF065F46) else Color(0xFF92400E),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
                                             }
                                         } else {
-                                            Spacer(Modifier.width(1.dp))
+                                            StatusBadge(status = m.status)
                                         }
-                                        val isPublicMatch = m.visibility != "hidden"
-                                        FilterChip(
-                                            selected = isPublicMatch,
-                                            enabled = !busy,
-                                            onClick = { onSetMatchVisibility(m.id, !isPublicMatch) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (isPublicMatch) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = if (isPublicMatch) "Customer ပြ" else "ဝှက်ထား",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("vis_express_match_${m.id}")
-                                        )
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

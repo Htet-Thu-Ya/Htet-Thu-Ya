@@ -427,7 +427,13 @@ fun EditMatchResultDialog(
     var oneExpKyay by remember(match.id) { mutableStateOf(match.oneExpressKyay) }
     var fffKyay by remember(match.id) { mutableStateOf(match.fiveFiveFiveKyay) }
     var isPublicVisibility by remember(match.id, autoPublishOnOddsEdit) {
-        mutableStateOf(if (match.visibility == "hidden") autoPublishOnOddsEdit else true)
+        mutableStateOf(
+            when {
+                match.visibility == "hidden" -> autoPublishOnOddsEdit
+                match.status == "closed" -> autoPublishOnOddsEdit
+                else -> true
+            }
+        )
     }
     val isOneExpress = boardMode == "one_express" || match.boardSource == "one_express"
 
@@ -443,7 +449,14 @@ fun EditMatchResultDialog(
                     listOf("open" to "ဖွင့်", "closed" to "ပိတ်", "finished" to "ပြီးဆုံး").forEach { (st, label) ->
                         FilterChip(
                             selected = status == st,
-                            onClick = { status = st },
+                            onClick = {
+                                status = st
+                                if (st == "open") {
+                                    isPublicVisibility = true
+                                } else if (st == "closed") {
+                                    isPublicVisibility = false
+                                }
+                            },
                             label = { Text(label) }
                         )
                     }
@@ -461,9 +474,9 @@ fun EditMatchResultDialog(
                         )
                         Text(
                             text = if (isPublicVisibility) {
-                                "ပွဲစဉ်ကြေး ပြင်ပြီးသိမ်းဆည်းပါက Customer များ မြင်ရမည်"
+                                "သိမ်းဆည်းပြီးသည်နှင့် Customer ဘက်တွင် ဖွင့်ပြမည်"
                             } else {
-                                "Customer များထံ ဝှက်ထားမည် (Admin သာမြင်ရ)"
+                                "Customer များထံ ပိတ်/ဝှက်ထားမည် (အဖွင့်ခလုပ်နှိပ်မှ ပြမည်)"
                             },
                             color = Color(0xFF64748B),
                             style = MaterialTheme.typography.labelSmall
@@ -471,7 +484,12 @@ fun EditMatchResultDialog(
                     }
                     Switch(
                         checked = isPublicVisibility,
-                        onCheckedChange = { isPublicVisibility = it },
+                        onCheckedChange = { checked ->
+                            isPublicVisibility = checked
+                            if (status != "finished") {
+                                status = if (checked) "open" else "closed"
+                            }
+                        },
                         modifier = Modifier.testTag("dialog_match_visibility_switch")
                     )
                 }

@@ -1315,6 +1315,8 @@ class AutoSettleAndPauseTest {
         assertEquals("auto", autoCfg.betCutoffMode)
         assertEquals(5, autoCfg.effectiveCutoffMinutes())
         assertEquals(0, autoCfg.effectiveOpenHoursBefore())
+        assertTrue(autoCfg.autoHideUntilOddsEdited)
+        assertFalse(autoCfg.autoPublishOnOddsEdit)
 
         val manualCfg = com.example.data.model.BoardConfig(
             betCutoffMode = "manual",

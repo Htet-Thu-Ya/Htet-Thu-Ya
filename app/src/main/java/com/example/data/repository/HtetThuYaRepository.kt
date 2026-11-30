@@ -2228,13 +2228,22 @@ class HtetThuYaRepository(
             requireUserId()
             require(matchId.isNotBlank() && ID_REGEX.matches(matchId)) { "Invalid match ID" }
             require(visibility in listOf("public", "hidden")) { "Invalid visibility" }
-            db.collection("matches").document(matchId).update(
-                mapOf(
-                    "visibility" to visibility,
-                    "autoUpdatedAtMs" to MyanmarTimeUtil.nowMs(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val docRef = db.collection("matches").document(matchId)
+            val snap = docRef.get().await()
+            val curStatus = snap.getString("status").orEmpty()
+            val updates = mutableMapOf<String, Any>(
+                "visibility" to visibility,
+                "autoUpdatedAtMs" to MyanmarTimeUtil.nowMs(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (curStatus != "finished") {
+                if (visibility == "public" && curStatus != "open") {
+                    updates["status"] = "open"
+                } else if (visibility == "hidden" && curStatus == "open") {
+                    updates["status"] = "closed"
+                }
+            }
+            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2248,11 +2257,14 @@ class HtetThuYaRepository(
         val path = "matches/bulk_publish"
         return try {
             requireUserId()
-            val snap = db.collection("matches").whereEqualTo("visibility", "hidden").get().await()
+            val snap = db.collection("matches").get().await()
             val targets = snap.documents.filter { doc ->
-                boardSource.isNullOrBlank() ||
+                val boardMatch = boardSource.isNullOrBlank() ||
                     (boardSource == "standard" && (doc.getString("boardSource").isNullOrBlank() || doc.getString("boardSource") == "standard")) ||
                     doc.getString("boardSource") == boardSource
+                val vis = doc.getString("visibility").orEmpty()
+                val st = doc.getString("status").orEmpty()
+                boardMatch && st != "finished" && (vis == "hidden" || st == "closed")
             }
             if (targets.isEmpty()) return Result.success(0)
             val nowMs = MyanmarTimeUtil.nowMs()
@@ -2263,6 +2275,46 @@ class HtetThuYaRepository(
                         doc.reference,
                         mapOf(
                             "visibility" to "public",
+                            "status" to "open",
+                            "autoUpdatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(targets.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun hideAllPublicMatches(boardSource: String? = null): Result<Int> {
+        val path = "matches/bulk_hide"
+        return try {
+            requireUserId()
+            val snap = db.collection("matches").get().await()
+            val targets = snap.documents.filter { doc ->
+                val boardMatch = boardSource.isNullOrBlank() ||
+                    (boardSource == "standard" && (doc.getString("boardSource").isNullOrBlank() || doc.getString("boardSource") == "standard")) ||
+                    doc.getString("boardSource") == boardSource
+                val vis = doc.getString("visibility").orEmpty()
+                val st = doc.getString("status").orEmpty()
+                boardMatch && st != "finished" && (vis != "hidden" || st == "open")
+            }
+            if (targets.isEmpty()) return Result.success(0)
+            val nowMs = MyanmarTimeUtil.nowMs()
+            targets.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "visibility" to "hidden",
+                            "status" to "closed",
                             "autoUpdatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -3076,8 +3128,8 @@ class HtetThuYaRepository(
         betCutoffMode: String = "auto",
         betCutoffMinutes: Int = 5,
         betOpenHoursBefore: Int = 0,
-        autoHideUntilOddsEdited: Boolean = false,
-        autoPublishOnOddsEdit: Boolean = true
+        autoHideUntilOddsEdited: Boolean = true,
+        autoPublishOnOddsEdit: Boolean = false
     ): Result<Unit> {
         val path = "app_settings/board_config"
         return try {
@@ -4120,7 +4172,8 @@ class HtetThuYaRepository(
             val existingById = existingSnap.documents.associateBy { it.id }
 
             val nowMs = System.currentTimeMillis()
-            val initialVisibility = if (currentConfig?.autoHideUntilOddsEdited == true) "hidden" else "public"
+            val shouldAutoHide = currentConfig?.autoHideUntilOddsEdited ?: true
+            val initialVisibility = if (shouldAutoHide) "hidden" else "public"
             var syncedCount = 0
             fixtures.chunked(200).forEach { chunk ->
                 val batch = db.batch()
@@ -4128,6 +4181,7 @@ class HtetThuYaRepository(
                     val docId = "ext_${fix.externalId}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(80)
                     val docRef = db.collection("matches").document(docId)
                     val prev = existingById[docId]
+                    val initialStatus = if (shouldAutoHide && fix.status == "open") "closed" else fix.status
                     if (prev == null || !prev.exists()) {
                         batch.set(
                             docRef,
@@ -4142,7 +4196,7 @@ class HtetThuYaRepository(
                                 "goalLine" to fix.goalLine,
                                 "bodyOdds" to fix.bodyOdds,
                                 "goalOdds" to fix.goalOdds,
-                                "status" to fix.status,
+                                "status" to initialStatus,
                                 "homeScore" to fix.homeScore,
                                 "awayScore" to fix.awayScore,
                                 "visibility" to initialVisibility,
@@ -4161,22 +4215,25 @@ class HtetThuYaRepository(
                         )
                         syncedCount++
                     } else {
-                        batch.update(
-                            docRef,
-                            mapOf(
-                                "homeLogoUrl" to fix.homeLogoUrl,
-                                "awayLogoUrl" to fix.awayLogoUrl,
-                                "kickoffLabel" to fix.kickoffLabel,
-                                "status" to fix.status,
-                                "homeScore" to fix.homeScore,
-                                "awayScore" to fix.awayScore,
-                                "liveClock" to fix.liveClock,
-                                "matchDate" to fix.matchDate,
-                                "kickoffEpochMs" to fix.kickoffEpochMs.coerceAtLeast(0L),
-                                "autoUpdatedAtMs" to nowMs,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                        val prevStatus = prev.getString("status").orEmpty()
+                        val prevRank = when (prevStatus) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                        val fixRank = when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                        val updateFields = mutableMapOf<String, Any>(
+                            "homeLogoUrl" to fix.homeLogoUrl,
+                            "awayLogoUrl" to fix.awayLogoUrl,
+                            "kickoffLabel" to fix.kickoffLabel,
+                            "homeScore" to fix.homeScore,
+                            "awayScore" to fix.awayScore,
+                            "liveClock" to fix.liveClock,
+                            "matchDate" to fix.matchDate,
+                            "kickoffEpochMs" to fix.kickoffEpochMs.coerceAtLeast(0L),
+                            "autoUpdatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (fixRank >= prevRank) {
+                            updateFields["status"] = fix.status
+                        }
+                        batch.update(docRef, updateFields)
                         syncedCount++
                     }
                 }
@@ -4266,7 +4323,8 @@ class HtetThuYaRepository(
 
             val docPrefix = if (boardSource == "one_express") "ext_oneexp_" else "ext_555_"
             val nowMs = System.currentTimeMillis()
-            val initialVisibility = if (currentConfig?.autoHideUntilOddsEdited == true) "hidden" else "public"
+            val shouldAutoHide = currentConfig?.autoHideUntilOddsEdited ?: true
+            val initialVisibility = if (shouldAutoHide) "hidden" else "public"
             var syncedCount = 0
             fixtures.chunked(200).forEach { chunk ->
                 val batch = db.batch()
@@ -4274,6 +4332,7 @@ class HtetThuYaRepository(
                     val docId = "${docPrefix}${fix.externalId}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(80)
                     val docRef = db.collection("matches").document(docId)
                     val prev = existingById[docId]
+                    val initialStatus = if (shouldAutoHide && fix.status == "open") "closed" else fix.status
                     // Always enforce LoTaYa APK standard 1.90 payout odds on synced 1xBET lines
                     val appliedBodyOdds = if (boardSource == "one_express") {
                         com.example.data.betting.KyayFormatter.LOTAYA_STANDARD_BODY_ODDS
@@ -4320,7 +4379,7 @@ class HtetThuYaRepository(
                                 "win2Odds" to fix.win2Odds.coerceIn(1.01, 99.0),
                                 "overOdds" to fix.overOdds.coerceIn(1.01, 99.0),
                                 "underOdds" to fix.underOdds.coerceIn(1.01, 99.0),
-                                "status" to fix.status,
+                                "status" to initialStatus,
                                 "homeScore" to fix.homeScore,
                                 "awayScore" to fix.awayScore,
                                 "visibility" to initialVisibility,
@@ -4339,12 +4398,14 @@ class HtetThuYaRepository(
                         )
                         syncedCount++
                     } else {
-                        // Preserve Admin's custom odds/handicap/goal lines; only fill missing blanks and update live timing/score/status
+                        // Preserve Admin's custom odds/handicap/goal lines; never re-open closed or finished matches
+                        val prevStatus = prev.getString("status").orEmpty()
+                        val prevRank = when (prevStatus) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                        val fixRank = when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
                         val updateFields = mutableMapOf<String, Any>(
                             "homeLogoUrl" to fix.homeLogoUrl,
                             "awayLogoUrl" to fix.awayLogoUrl,
                             "kickoffLabel" to fix.kickoffLabel,
-                            "status" to fix.status,
                             "homeScore" to fix.homeScore,
                             "awayScore" to fix.awayScore,
                             "liveClock" to fix.liveClock,
@@ -4353,6 +4414,9 @@ class HtetThuYaRepository(
                             "autoUpdatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (fixRank >= prevRank) {
+                            updateFields["status"] = fix.status
+                        }
                         if (prev.getString("handicapLine").isNullOrBlank()) {
                             updateFields["handicapLine"] = fix.handicapLine
                         }
@@ -4995,6 +5059,8 @@ class HtetThuYaRepository(
             val mappedStatus = when {
                 cleanKickoff.equals("FT", ignoreCase = true) || cleanKickoff.equals("Finished", ignoreCase = true) -> "finished"
                 cleanKickoff.startsWith("LIVE", ignoreCase = true) -> "closed"
+                visibility == "public" && match.status != "finished" -> "open"
+                visibility == "hidden" && match.status == "open" -> "closed"
                 else -> match.status.ifBlank { "open" }
             }
             val oneExpKyay = if (safeSource == "one_express") {
