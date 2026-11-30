@@ -5410,7 +5410,32 @@ class HtetThuYaRepository(
             val resolved = feedService.reconcileStaleMatches(staleMatches)
             if (resolved.isEmpty()) return Result.success(0)
 
-            resolved.entries.chunked(200).forEach { chunk ->
+            val byExt = resolved.associateBy { it.externalId }
+            val updates = staleMatches.mapNotNull { m ->
+                val catTag = extractTeamCategoryTag(m.homeTeam)
+                val fix = byExt[m.externalId]
+                    ?: resolved
+                        .filter { f ->
+                            extractTeamCategoryTag(f.homeTeam) == catTag &&
+                                FootballFeedService.fuzzyTeamMatches(f.homeTeam, m.homeTeam) &&
+                                FootballFeedService.fuzzyTeamMatches(f.awayTeam, m.awayTeam)
+                        }
+                        .maxByOrNull { f -> when (f.status) { "finished" -> 3; "closed" -> 2; else -> 1 } }
+                if (fix != null && m.id.isNotBlank() && ID_REGEX.matches(m.id)) {
+                    val curRank = when (m.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                    val newRank = when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                    val changed = newRank > curRank ||
+                        fix.homeScore != m.homeScore ||
+                        fix.awayScore != m.awayScore ||
+                        fix.liveClock != m.liveClock
+                    if (newRank >= curRank && changed) m.id to fix else null
+                } else {
+                    null
+                }
+            }
+            if (updates.isEmpty()) return Result.success(0)
+
+            updates.chunked(200).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { (docId, fix) ->
                     batch.update(
@@ -5427,7 +5452,7 @@ class HtetThuYaRepository(
                 }
                 batch.commit().await()
             }
-            Result.success(resolved.size)
+            Result.success(updates.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

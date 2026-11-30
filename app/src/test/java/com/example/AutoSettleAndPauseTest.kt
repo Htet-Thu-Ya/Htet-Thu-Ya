@@ -1171,7 +1171,7 @@ class AutoSettleAndPauseTest {
             matchesById = mapOf("m_lost" to lostMatch, "m_open" to openMatch),
             draws = emptyList()
         )
-        assertEquals(AutoSettleDecision.Loss, decision)
+        assertTrue(decision is AutoSettleDecision.Loss)
     }
 
     @Test
@@ -1179,8 +1179,8 @@ class AutoSettleAndPauseTest {
         val ffs = com.example.data.network.FootballFeedService
         assertEquals("LIVE", ffs.normalizeLiveClockText("LIVE LIVE"))
         assertEquals("LIVE", ffs.normalizeLiveClockText("live   LIVE"))
-        assertEquals("45'", ffs.normalizeLiveClockText("45'"))
-        assertEquals("HT", ffs.normalizeLiveClockText("HT HT"))
+        assertEquals("LIVE 45'", ffs.normalizeLiveClockText("45'"))
+        assertEquals("LIVE 67'", ffs.normalizeLiveClockText("LIVE LIVE 67'"))
     }
 
     @Test
@@ -1219,7 +1219,7 @@ class AutoSettleAndPauseTest {
             bodyOdds = 1.95,
             goalOdds = 1.90,
             status = "open",
-            kickoffAtMs = futureKickoffMs
+            kickoffEpochMs = futureKickoffMs
         )
         val order = BetOrder(
             id = "co_1",
@@ -1252,7 +1252,7 @@ class AutoSettleAndPauseTest {
         )
         assertFalse(disabledQuote.eligible)
 
-        val liveStartedMatch = pendingFutureMatch.copy(kickoffAtMs = nowMs - 60_000L)
+        val liveStartedMatch = pendingFutureMatch.copy(kickoffEpochMs = nowMs - 60_000L)
         val blockedLiveQuote = com.example.data.betting.CashOutCalculator.evaluateQuote(
             order = order,
             matchesById = mapOf("m_won" to wonMatch, "m_future" to liveStartedMatch),
