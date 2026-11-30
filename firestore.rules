@@ -29,7 +29,7 @@ service cloud.firestore {
              'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
              'email' in request.auth.token &&
-             request.auth.token.email == 'onimusha.033310@gmail.com';
+             request.auth.token.email.lower() == 'onimusha.033310@gmail.com';
     }
 
     function hasAdminDoc() {

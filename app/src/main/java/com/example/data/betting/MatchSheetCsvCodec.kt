@@ -78,12 +78,13 @@ object MatchSheetCsvCodec {
     }
 
     fun parseBoardSource(raw: String, fallback: String = "standard"): String {
+        val safeFallback = if (fallback in listOf("standard", "one_express", "five_five_five")) fallback else "standard"
         val low = raw.trim().lowercase(Locale.US)
         return when {
             low in listOf("one_express", "1xbet", "1x bet", "oneexpress", "1x") -> "one_express"
             low in listOf("five_five_five", "555", "555mix", "555 mix", "mix") -> "five_five_five"
             low == "standard" -> "standard"
-            else -> fallback
+            else -> safeFallback
         }
     }
 

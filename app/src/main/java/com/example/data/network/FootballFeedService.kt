@@ -1566,7 +1566,17 @@ class FootballFeedService(
                 cleaned.startsWith("http://", ignoreCase = true) -> "https://" + cleaned.removePrefix("http://").removePrefix("HTTP://")
                 else -> "https://$cleaned"
             }
-            val sheetMatch = Regex("""docs\.google\.com/spreadsheets/d/([a-zA-Z0-9_-]+)""").find(withHttps)
+            val pubMatch = Regex("""docs\.google\.com/spreadsheets/d/e/([a-zA-Z0-9_-]+)""").find(withHttps)
+            if (pubMatch != null) {
+                if (withHttps.contains("output=csv", ignoreCase = true)) {
+                    return withHttps.take(500)
+                }
+                val pubId = pubMatch.groupValues[1]
+                val gidMatch = Regex("""gid=(\d+)""").find(withHttps)
+                val gidPart = if (gidMatch != null) "&gid=${gidMatch.groupValues[1]}&single=true" else ""
+                return "https://docs.google.com/spreadsheets/d/e/$pubId/pub?output=csv$gidPart"
+            }
+            val sheetMatch = Regex("""docs\.google\.com/spreadsheets/d/(?!e/)([a-zA-Z0-9_-]+)""").find(withHttps)
             if (sheetMatch != null && !withHttps.contains("/export", ignoreCase = true) && !withHttps.contains("output=csv", ignoreCase = true)) {
                 val docId = sheetMatch.groupValues[1]
                 val gidMatch = Regex("""gid=(\d+)""").find(withHttps)
@@ -1584,7 +1594,14 @@ class FootballFeedService(
                 cleaned.startsWith("http://", ignoreCase = true) -> "https://" + cleaned.removePrefix("http://").removePrefix("HTTP://")
                 else -> "https://$cleaned"
             }
-            val sheetMatch = Regex("""docs\.google\.com/spreadsheets/d/([a-zA-Z0-9_-]+)""").find(withHttps)
+            val pubMatch = Regex("""docs\.google\.com/spreadsheets/d/e/([a-zA-Z0-9_-]+)""").find(withHttps)
+            if (pubMatch != null) {
+                val pubId = pubMatch.groupValues[1]
+                val gidMatch = Regex("""gid=(\d+)""").find(withHttps)
+                val gidPart = if (gidMatch != null) "?gid=${gidMatch.groupValues[1]}&single=true" else ""
+                return "https://docs.google.com/spreadsheets/d/e/$pubId/pubhtml$gidPart"
+            }
+            val sheetMatch = Regex("""docs\.google\.com/spreadsheets/d/(?!e/)([a-zA-Z0-9_-]+)""").find(withHttps)
             if (sheetMatch != null) {
                 val docId = sheetMatch.groupValues[1]
                 val gidMatch = Regex("""gid=(\d+)""").find(withHttps)

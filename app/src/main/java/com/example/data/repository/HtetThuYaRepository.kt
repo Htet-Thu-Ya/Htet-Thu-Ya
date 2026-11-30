@@ -2657,7 +2657,9 @@ class HtetThuYaRepository(
                     "disabledGames" to config.disabledGames.take(20),
                     "perGameReopenAtMs" to config.perGameReopenAtMs
                         .filterKeys { it.isNotBlank() }
-                        .mapValues { it.value.coerceAtLeast(0L) },
+                        .entries
+                        .take(20)
+                        .associate { it.key.take(30) to it.value.coerceAtLeast(0L) },
                     "dualApprovalThresholdKs" to config.dualApprovalThresholdKs.coerceIn(0L, 100_000_000L),
                     "minStakeKs" to minStake,
                     "maxStakeKs" to maxStake,
@@ -4542,13 +4544,14 @@ class HtetThuYaRepository(
                 "${FootballFeedService.normalizeTeam(m.homeTeam)}_${FootballFeedService.normalizeTeam(m.awayTeam)}_${m.boardSource.ifBlank { "standard" }}"
             }
 
+            val safeDefault = defaultBoardSource.takeIf { it in listOf("standard", "one_express", "five_five_five") } ?: "standard"
             val nowMs = MyanmarTimeUtil.nowMs()
             var count = 0
             rows.chunked(180).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { row ->
                     val src = row.boardSource.takeIf { it in listOf("standard", "one_express", "five_five_five") }
-                        ?: defaultBoardSource
+                        ?: safeDefault
                     val key = "${FootballFeedService.normalizeTeam(row.homeTeam)}_${FootballFeedService.normalizeTeam(row.awayTeam)}_$src"
                     val existing = existingByTeamBoard[key]
                     val cleanKickoff = row.kickoffLabel.ifBlank {
@@ -4590,6 +4593,7 @@ class HtetThuYaRepository(
                             "status" to row.status,
                             "homeScore" to row.homeScore,
                             "awayScore" to row.awayScore,
+                            "boardSource" to src,
                             "oneExpressKyay" to oneExp,
                             "fiveFiveFiveKyay" to fffKyay,
                             "matchDate" to row.matchDate,
@@ -5410,27 +5414,28 @@ class HtetThuYaRepository(
             val resolved = feedService.reconcileStaleMatches(staleMatches)
             if (resolved.isEmpty()) return Result.success(0)
 
-            val byExt = resolved.associateBy { it.externalId }
-            val updates = staleMatches.mapNotNull { m ->
+            val updates = mutableListOf<Pair<String, LiveFootballFixture>>()
+            staleMatches.forEach { m ->
                 val catTag = extractTeamCategoryTag(m.homeTeam)
-                val fix = byExt[m.externalId]
-                    ?: resolved
-                        .filter { f ->
-                            extractTeamCategoryTag(f.homeTeam) == catTag &&
-                                FootballFeedService.fuzzyTeamMatches(f.homeTeam, m.homeTeam) &&
-                                FootballFeedService.fuzzyTeamMatches(f.awayTeam, m.awayTeam)
-                        }
-                        .maxByOrNull { f -> when (f.status) { "finished" -> 3; "closed" -> 2; else -> 1 } }
-                if (fix != null && m.id.isNotBlank() && ID_REGEX.matches(m.id)) {
-                    val curRank = when (m.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    val newRank = when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    val changed = newRank > curRank ||
-                        fix.homeScore != m.homeScore ||
-                        fix.awayScore != m.awayScore ||
-                        fix.liveClock != m.liveClock
-                    if (newRank >= curRank && changed) m.id to fix else null
-                } else {
-                    null
+                val matched = resolved
+                    .filter { fix ->
+                        (m.externalId.isNotBlank() && fix.externalId == m.externalId) ||
+                            (extractTeamCategoryTag(fix.homeTeam) == catTag &&
+                                FootballFeedService.fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
+                                FootballFeedService.fuzzyTeamMatches(fix.awayTeam, m.awayTeam))
+                    }
+                    .maxByOrNull { fix ->
+                        when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                    } ?: return@forEach
+                val existingRank = when (m.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                val newRank = when (matched.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                if (newRank < existingRank) return@forEach
+                val changed = m.homeScore != matched.homeScore ||
+                    m.awayScore != matched.awayScore ||
+                    m.status != matched.status ||
+                    m.liveClock != matched.liveClock
+                if (changed) {
+                    updates.add(m.id to matched)
                 }
             }
             if (updates.isEmpty()) return Result.success(0)
@@ -5442,9 +5447,9 @@ class HtetThuYaRepository(
                         db.collection("matches").document(docId),
                         mapOf(
                             "status" to fix.status,
-                            "homeScore" to fix.homeScore,
-                            "awayScore" to fix.awayScore,
-                            "liveClock" to fix.liveClock,
+                            "homeScore" to fix.homeScore.coerceIn(0L, 99L),
+                            "awayScore" to fix.awayScore.coerceIn(0L, 99L),
+                            "liveClock" to fix.liveClock.take(24),
                             "autoUpdatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )

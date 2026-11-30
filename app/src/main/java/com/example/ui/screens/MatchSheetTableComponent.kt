@@ -63,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -227,13 +231,29 @@ fun AdminMatchSheetTableTab(
     var editingRowMatch by remember { mutableStateOf<SportMatch?>(null) }
     var showAddRowDialog by remember { mutableStateOf(false) }
     var didAutoPull by remember { mutableStateOf(false) }
+    var openedExternalSheet by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Sheet -> APK live auto-pull on entering Sheet tab when Two-Way Sync is enabled
+    // Sheet -> APK live auto-pull on entering Sheet tab or returning from Google Sheets app
     LaunchedEffect(boardConfig.googleSheetCsvUrl, boardConfig.autoTwoWaySheetSync) {
         if (!didAutoPull && boardConfig.autoTwoWaySheetSync && boardConfig.googleSheetCsvUrl.isNotBlank()) {
             didAutoPull = true
             onSyncMatchesFromSheetSilent("all", boardConfig.googleSheetCsvUrl, true)
         }
+    }
+
+    DisposableEffect(lifecycleOwner, boardConfig.autoTwoWaySheetSync, boardConfig.googleSheetCsvUrl, sheetUrlInput) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && openedExternalSheet) {
+                openedExternalSheet = false
+                val targetCsv = sheetUrlInput.trim().ifBlank { boardConfig.googleSheetCsvUrl.trim() }
+                if (targetCsv.isNotBlank()) {
+                    onSyncMatchesFromSheetSilent("all", targetCsv, true)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val sheetLeagueCounts = remember(matches, sourceFilter, dateFilter) {
@@ -280,11 +300,13 @@ fun AdminMatchSheetTableTab(
             Toast.makeText(context, "Google Sheet Link ထည့်သွင်းပါ သို့မဟုတ် Sync မှ ချိတ်ဆက်ပါ", Toast.LENGTH_SHORT).show()
         } else {
             runCatching {
+                openedExternalSheet = true
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(editUrl)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
             }.onFailure {
+                openedExternalSheet = false
                 Toast.makeText(context, "Google Sheet ဖွင့်မရပါ ($editUrl)", Toast.LENGTH_SHORT).show()
             }
         }
@@ -695,11 +717,17 @@ fun AdminMatchSheetTableTab(
                     OutlinedButton(
                         onClick = {
                             runCatching {
-                                val target = boardConfig.googleSheetEditUrl.ifBlank {
-                                    FootballFeedService.normalizeGoogleSheetEditUrl(sheetUrlInput.ifBlank { boardConfig.googleSheetCsvUrl })
-                                }.ifBlank { "https://docs.google.com/spreadsheets/" }
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                val rawCandidate = sheetUrlInput.trim().ifBlank { boardConfig.googleSheetCsvUrl.trim() }
+                                val target = FootballFeedService.normalizeGoogleSheetEditUrl(rawCandidate)
+                                    .ifBlank { boardConfig.googleSheetEditUrl.trim() }
+                                    .ifBlank { "https://docs.google.com/spreadsheets/" }
+                                openedExternalSheet = true
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
                             }.onFailure {
+                                openedExternalSheet = false
                                 Toast.makeText(context, "Google Sheets App / Browser ဖွင့်မရပါ", Toast.LENGTH_SHORT).show()
                             }
                         },

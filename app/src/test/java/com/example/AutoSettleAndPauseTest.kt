@@ -1180,7 +1180,7 @@ class AutoSettleAndPauseTest {
         assertEquals("LIVE", ffs.normalizeLiveClockText("LIVE LIVE"))
         assertEquals("LIVE", ffs.normalizeLiveClockText("live   LIVE"))
         assertEquals("LIVE 45'", ffs.normalizeLiveClockText("45'"))
-        assertEquals("LIVE 67'", ffs.normalizeLiveClockText("LIVE LIVE 67'"))
+        assertEquals("LIVE 45'", ffs.normalizeLiveClockText("LIVE LIVE: 45'"))
     }
 
     @Test
@@ -1275,6 +1275,38 @@ class AutoSettleAndPauseTest {
         assertEquals(150L, cfg.pointsForCompletedCount(9))
         assertEquals(250L, cfg.pointsForCompletedCount(10))
         assertEquals(250L, cfg.pointsForCompletedCount(25))
+    }
+
+    @Test
+    fun googleSheetUrlNormalization_handlesEditAndPublishedLinks() {
+        val ffs = com.example.data.network.FootballFeedService
+        val editUrl = "https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/edit?usp=sharing#gid=123"
+        assertEquals(
+            "https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/export?format=csv&gid=123",
+            ffs.normalizeGoogleSheetCsvUrl(editUrl)
+        )
+        assertEquals(
+            "https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/edit#gid=123",
+            ffs.normalizeGoogleSheetEditUrl(editUrl)
+        )
+
+        val pubUrl = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedId123/pubhtml?gid=456&single=true"
+        assertEquals(
+            "https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedId123/pub?output=csv&gid=456&single=true",
+            ffs.normalizeGoogleSheetCsvUrl(pubUrl)
+        )
+        assertEquals(
+            "https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedId123/pubhtml?gid=456&single=true",
+            ffs.normalizeGoogleSheetEditUrl(pubUrl)
+        )
+    }
+
+    @Test
+    fun matchSheetCsvCodec_parseBoardSource_neverReturnsInvalidAllFallback() {
+        val codec = com.example.data.betting.MatchSheetCsvCodec
+        assertEquals("standard", codec.parseBoardSource("", "all"))
+        assertEquals("one_express", codec.parseBoardSource("1xBET", "all"))
+        assertEquals("five_five_five", codec.parseBoardSource("555 Mix", "all"))
     }
 }
 

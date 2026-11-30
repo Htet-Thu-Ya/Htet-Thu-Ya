@@ -1467,20 +1467,22 @@ fun AdminSystemSettingsTab(
             reopen <= 0L || reopen > now
         }
         val cleanedReopen = nextReopenMap.filterKeys { it in cleanedDisabled }.filterValues { it > now }
+        val parsedMin = (minStake.toLongOrNull() ?: 500L).coerceIn(100L, 1_000_000L)
+        val parsedMax = (maxStake.toLongOrNull() ?: 5_000_000L).coerceIn(parsedMin, 50_000_000L)
         return config.copy(
             enabledGames = nextEnabled,
             disabledGames = cleanedDisabled,
             perGameReopenAtMs = cleanedReopen,
-            dualApprovalThresholdKs = (dualThreshold.toLongOrNull() ?: 300_000L).coerceAtLeast(10_000L),
-            minStakeKs = (minStake.toLongOrNull() ?: 500L).coerceAtLeast(100L),
-            maxStakeKs = (maxStake.toLongOrNull() ?: 5_000_000L).coerceAtLeast(1_000L),
-            twoDPayoutMultiplier = twoDMult.toDoubleOrNull() ?: 80.0,
-            threeDPayoutMultiplier = threeDMult.toDoubleOrNull() ?: 550.0,
-            dicePayoutMultiplier = diceMult.toDoubleOrNull() ?: 1.95,
-            sixAnimalsPayoutMultiplier = animalsMult.toDoubleOrNull() ?: 2.0,
-            bonusPromoText = promoText.trim(),
+            dualApprovalThresholdKs = (dualThreshold.toLongOrNull() ?: 300_000L).coerceIn(0L, 100_000_000L),
+            minStakeKs = parsedMin,
+            maxStakeKs = parsedMax,
+            twoDPayoutMultiplier = (twoDMult.toDoubleOrNull() ?: 80.0).coerceIn(1.0, 200.0),
+            threeDPayoutMultiplier = (threeDMult.toDoubleOrNull() ?: 550.0).coerceIn(1.0, 1000.0),
+            dicePayoutMultiplier = (diceMult.toDoubleOrNull() ?: 1.95).coerceIn(1.0, 100.0),
+            sixAnimalsPayoutMultiplier = (animalsMult.toDoubleOrNull() ?: 2.0).coerceIn(1.0, 100.0),
+            bonusPromoText = promoText.trim().take(200),
             maintenanceMode = maintenanceMode,
-            maintenanceMessage = maintenanceMsg.trim(),
+            maintenanceMessage = maintenanceMsg.trim().take(300),
             hideTwoD = hideTwoD,
             hideThreeD = hideThreeD,
             footballPaused = fbActive,

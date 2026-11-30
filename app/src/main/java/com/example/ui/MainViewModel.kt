@@ -2758,7 +2758,10 @@ class MainViewModel(
 
     fun deleteMatch(matchId: String) = runAction("ပွဲစဉ်အဟောင်း ဖျက်ပြီးပါပြီ") {
         val res = repository.deleteMatch(matchId)
-        if (res.isSuccess) logAuditAsync("Deleted match", "board", matchId)
+        if (res.isSuccess) {
+            logAuditAsync("Deleted match", "board", matchId)
+            triggerAutoTwoWayPushIfEnabled()
+        }
         res
     }
 
