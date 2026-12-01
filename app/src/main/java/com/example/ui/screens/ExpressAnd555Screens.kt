@@ -287,8 +287,8 @@ fun ExpressOddsOrderScreen(
         }
     }
 
-    val groupedByLeague = remember(filteredMatches) {
-        filteredMatches
+    val groupedByLeague = remember(filteredMatches, timeBucket) {
+        MyanmarTimeUtil.sortMatchesForBoardDisplay(filteredMatches, nowMs)
             .groupBy { FootballFeedService.canonicalLeagueName(it.league) }
             .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }
@@ -1026,10 +1026,17 @@ fun AdminExpressBoardTab(
             adminNowMs = System.currentTimeMillis()
         }
     }
-    val groupedAdminMatches = remember(filteredMatches) {
-        filteredMatches
-            .groupBy { FootballFeedService.canonicalLeagueName(it.league) }
-            .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
+    val groupedAdminMatches = remember(filteredMatches, adminNowMs) {
+        val sortedMatches = MyanmarTimeUtil.sortMatchesForBoardDisplay(filteredMatches, adminNowMs)
+        val rawGroups = sortedMatches.groupBy { FootballFeedService.canonicalLeagueName(it.league) }
+        val activeLeagues = rawGroups.filterValues { list -> list.any { it.status != "finished" } }.keys
+        rawGroups.toSortedMap(
+            compareBy(
+                { it !in activeLeagues },
+                { FootballFeedService.leagueSortOrderIndex(it) },
+                { it }
+            )
+        )
     }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingMatch by remember { mutableStateOf<SportMatch?>(null) }
@@ -1574,7 +1581,12 @@ fun AdminExpressBoardTab(
                 }
                 val defaultExpand = groupedAdminMatches.size <= 3 || selectedAdminLeagues != null || validAllowedLeagues.isNotEmpty()
                 groupedAdminMatches.forEach { (leagueName, leagueMatches) ->
-                    val isExpanded = if (adminSearchQuery.isNotBlank() || selectedAdminLeagues != null) true else (adminExpandedLeagues[leagueName] ?: defaultExpand)
+                    val hasActiveMatches = leagueMatches.any { it.status != "finished" }
+                    val isExpanded = if (adminSearchQuery.isNotBlank() || selectedAdminLeagues != null || adminDateFilter.isNotBlank()) {
+                        true
+                    } else {
+                        adminExpandedLeagues[leagueName] ?: (defaultExpand || hasActiveMatches)
+                    }
                     item(key = "admin_exp_league_$leagueName") {
                         LeagueHideBarHeader(
                             leagueName = leagueName,

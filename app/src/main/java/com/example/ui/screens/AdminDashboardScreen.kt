@@ -193,6 +193,7 @@ private enum class AdminTabKey(val group: AdminNavGroup) {
     ONE_EXPRESS(AdminNavGroup.BOARDS),
     FIVE_FIVE_FIVE(AdminNavGroup.BOARDS),
     SHEET_TABLE(AdminNavGroup.BOARDS),
+    PAYOUT_COMMISSION(AdminNavGroup.BOARDS),
     LOTTERY_2D3D_ROOM(AdminNavGroup.BOARDS),
     MINI_GAMES(AdminNavGroup.BOARDS),
     ORDERS(AdminNavGroup.WALLET),
@@ -382,6 +383,9 @@ fun AdminDashboardScreen(
             }
             if (isOwnerAdmin || permissions.canManageBoard || permissions.canManageBoardSheet) {
                 add(AdminTabKey.SHEET_TABLE)
+            }
+            if (isOwnerAdmin || permissions.canManageBoard || permissions.canEditGameConfig) {
+                add(AdminTabKey.PAYOUT_COMMISSION)
             }
             if (isOwnerAdmin || permissions.canManage2D3DRoom) {
                 add(AdminTabKey.LOTTERY_2D3D_ROOM)
@@ -657,6 +661,7 @@ fun AdminDashboardScreen(
                             AdminTabKey.ONE_EXPRESS -> "1xBET ကြေး" to "admin_tab_one_express"
                             AdminTabKey.FIVE_FIVE_FIVE -> "555 Mix ကြေး" to "admin_tab_five_five_five"
                             AdminTabKey.SHEET_TABLE -> "Sheet ဇယား (A–P)" to "admin_tab_sheet_table"
+                            AdminTabKey.PAYOUT_COMMISSION -> "အလျော်အစား & %" to "admin_tab_payout_commission"
                             AdminTabKey.LOTTERY_2D3D_ROOM -> "2D/3D မနက်/ည" to "admin_tab_2d3d_room"
                             AdminTabKey.MINI_GAMES -> "ဂိမ်းခန်းထိန်းချုပ်" to "admin_tab_mini_games"
                             AdminTabKey.CUSTOMERS -> "Customer (${users.size})" to "admin_tab_customers"
@@ -913,6 +918,11 @@ fun AdminDashboardScreen(
                         onSaveNewMatch = onSaveNewMatch,
                         onSaveNewMatchWithDate = onSaveNewMatchWithDate,
                         onUpdateMatchFromSheetRowWithVisibility = onUpdateMatchFromSheetRowWithVisibility
+                    )
+                    AdminTabKey.PAYOUT_COMMISSION -> AdminPayoutCommissionTab(
+                        bettingConfig = bettingConfig,
+                        busy = busy,
+                        onSaveBettingConfigFull = onSaveBettingConfigFull
                     )
                     AdminTabKey.LOTTERY_2D3D_ROOM -> AdminLotteryMorningEveningTab(
                         orders = orders,
@@ -2443,10 +2453,17 @@ private fun AdminBoardTab(
             adminNowMs = System.currentTimeMillis()
         }
     }
-    val groupedStandardMatches = remember(filteredStandardMatches) {
-        filteredStandardMatches
-            .groupBy { FootballFeedService.canonicalLeagueName(it.league) }
-            .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
+    val groupedStandardMatches = remember(filteredStandardMatches, adminNowMs) {
+        val sortedMatches = MyanmarTimeUtil.sortMatchesForBoardDisplay(filteredStandardMatches, adminNowMs)
+        val rawGroups = sortedMatches.groupBy { FootballFeedService.canonicalLeagueName(it.league) }
+        val activeLeagues = rawGroups.filterValues { list -> list.any { it.status != "finished" } }.keys
+        rawGroups.toSortedMap(
+            compareBy(
+                { it !in activeLeagues },
+                { FootballFeedService.leagueSortOrderIndex(it) },
+                { it }
+            )
+        )
     }
 
     LazyColumn(
@@ -2977,7 +2994,12 @@ private fun AdminBoardTab(
             }
             val defaultExpand = groupedStandardMatches.size <= 3 || selectedAdminLeagues != null || validAllowedLeagues.isNotEmpty()
             groupedStandardMatches.forEach { (leagueName, leagueMatches) ->
-                val isExpanded = if (adminSearchQuery.isNotBlank() || selectedAdminLeagues != null) true else (adminExpandedLeagues[leagueName] ?: defaultExpand)
+                val hasActiveMatches = leagueMatches.any { it.status != "finished" }
+                val isExpanded = if (adminSearchQuery.isNotBlank() || selectedAdminLeagues != null || adminDateFilter.isNotBlank()) {
+                    true
+                } else {
+                    adminExpandedLeagues[leagueName] ?: (defaultExpand || hasActiveMatches)
+                }
                 item(key = "admin_std_league_$leagueName") {
                     LeagueHideBarHeader(
                         leagueName = leagueName,

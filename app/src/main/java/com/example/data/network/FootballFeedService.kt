@@ -135,6 +135,19 @@ class FootballFeedService(
                 }
             }
 
+            val targetIsoDates = dayOffsets
+                .map { MyanmarTimeUtil.isoDateForOffset(it, nowMs) }
+                .distinct()
+
+            fun inTargetDaysWindow(fix: LiveFootballFixture): Boolean {
+                if (fix.liveClock.isNotBlank() && fix.status != "finished") return true
+                if (targetIsoDates.isEmpty()) return true
+                return targetIsoDates.any { iso ->
+                    MyanmarTimeUtil.isWithin30HourWindow(fix.kickoffEpochMs, iso) ||
+                        (fix.kickoffEpochMs <= 0L && fix.matchDate == iso)
+                }
+            }
+
             if (targetLeagues.isNotEmpty()) {
                 val espnJobs = coroutineScope {
                     espnDateSet.flatMap { espnDate ->
@@ -144,7 +157,7 @@ class FootballFeedService(
                     }.awaitAll().flatten()
                 }
                 espnJobs.forEach { fix ->
-                    if (matchesAllowedLeague(fix.league, effectiveFeedSet)) {
+                    if (inTargetDaysWindow(fix) && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
                         mergeFixture(allFixtures, fix)
                     }
                 }
@@ -157,7 +170,7 @@ class FootballFeedService(
                 }.awaitAll().flatten()
             }
             tsdbJobs.forEach { fix ->
-                if (matchesAllowedLeague(fix.league, effectiveFeedSet)) {
+                if (inTargetDaysWindow(fix) && matchesAllowedLeague(fix.league, effectiveFeedSet)) {
                     mergeFixture(allFixtures, fix)
                 }
             }
@@ -261,13 +274,19 @@ class FootballFeedService(
                 )
             )
         }
+        val allowedSet = resolveEffectiveAllowedLeagues(allowedLeagues)
+            .map { it.lowercase(Locale.US) }
+            .toSet()
+        val effectiveSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
+
+        var directFiltered: List<LiveFootballFixture> = emptyList()
         try {
             val (lineFixtures, liveFixtures) = coroutineScope {
                 val lineDeferred = async {
                     fetchOneXBetEndpoint(
                         urls = listOf(
-                            "$origin/service-api/LineFeed/Get1x2_VZip?sports=1&count=250&lng=$lng&tf=2200000&tz=6&mode=4&country=190&partner=1&getEmpty=true",
-                            "$origin/LineFeed/Get1x2_VZip?sports=1&count=250&lng=$lng&tf=2200000&tz=6&mode=4&country=190&partner=1&getEmpty=true"
+                            "$origin/service-api/LineFeed/Get1x2_VZip?sports=1&count=500&lng=$lng&tf=2200000&tz=6&mode=4&country=190&partner=1&getEmpty=true",
+                            "$origin/LineFeed/Get1x2_VZip?sports=1&count=500&lng=$lng&tf=2200000&tz=6&mode=4&country=190&partner=1&getEmpty=true"
                         ),
                         refererUrl = normalizedUrl,
                         origin = origin,
@@ -277,8 +296,8 @@ class FootballFeedService(
                 val liveDeferred = async {
                     fetchOneXBetEndpoint(
                         urls = listOf(
-                            "$origin/service-api/LiveFeed/Get1x2_VZip?sports=1&count=120&lng=$lng&gr=44&mode=4&country=190&partner=1&getEmpty=true",
-                            "$origin/LiveFeed/Get1x2_VZip?sports=1&count=120&lng=$lng&gr=44&mode=4&country=190&partner=1&getEmpty=true"
+                            "$origin/service-api/LiveFeed/Get1x2_VZip?sports=1&count=150&lng=$lng&gr=44&mode=4&country=190&partner=1&getEmpty=true",
+                            "$origin/LiveFeed/Get1x2_VZip?sports=1&count=150&lng=$lng&gr=44&mode=4&country=190&partner=1&getEmpty=true"
                         ),
                         refererUrl = normalizedUrl,
                         origin = origin,
@@ -293,10 +312,6 @@ class FootballFeedService(
             liveFixtures.forEach { mergeFixture(merged, it) }
 
             if (merged.isNotEmpty()) {
-                val allowedSet = resolveEffectiveAllowedLeagues(allowedLeagues)
-                    .map { it.lowercase(Locale.US) }
-                    .toSet()
-                val effectiveSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
                 val rawList = merged.values.toList().let { list ->
                     if (cleanTargetIso != null) {
                         list.filter { fix ->
@@ -305,36 +320,64 @@ class FootballFeedService(
                         }
                     } else list
                 }
-                val filtered = rawList.filter { fix ->
+                directFiltered = rawList.filter { fix ->
                     matchesAllowedLeague(fix.league, effectiveSet)
-                }
-                if (filtered.isNotEmpty()) {
-                    return@withContext Result.success(
-                        OneXBetSyncResult(
-                            fixtures = filtered,
-                            usedDirect1xBet = true,
-                            sourceOrigin = origin
-                        )
-                    )
                 }
             }
         } catch (e: Exception) {
             Log.d(TAG, "Direct 1xBET feed skipped ($origin): ${e.message}")
         }
 
-        // Graceful fallback to live ESPN/SportsDB odds feed if mirror is geo-blocked or targetDateIso is outside mirror window
-        val fallback = if (cleanTargetIso != null) {
+        // Always combine with ESPN/SportsDB feed so leagues or dates outside 1xBet's cap are never dropped
+        val fallbackResult = if (cleanTargetIso != null) {
             fetchFixturesForDate(cleanTargetIso, allowedLeagues = allowedLeagues)
         } else {
             fetchFixturesForDays(dayOffsets = dayOffsets, allowedLeagues = allowedLeagues)
         }
-        fallback.map { fixtures ->
-            OneXBetSyncResult(
-                fixtures = fixtures,
-                usedDirect1xBet = false,
-                sourceOrigin = origin
+        val baseFixtures = fallbackResult.getOrElse { err ->
+            if (directFiltered.isNotEmpty()) emptyList() else return@withContext Result.failure(err)
+        }
+
+        if (directFiltered.isEmpty()) {
+            return@withContext Result.success(
+                OneXBetSyncResult(
+                    fixtures = baseFixtures,
+                    usedDirect1xBet = false,
+                    sourceOrigin = origin
+                )
             )
         }
+
+        val combinedByKey = linkedMapOf<String, LiveFootballFixture>()
+        fun dedupeKey(fix: LiveFootballFixture): String {
+            val h = normalizeTeam(fix.homeTeam)
+            val a = normalizeTeam(fix.awayTeam)
+            return "${h}__${a}__${fix.matchDate}"
+        }
+        baseFixtures.forEach { fix ->
+            combinedByKey[dedupeKey(fix)] = fix
+        }
+        directFiltered.forEach { fix ->
+            val key = dedupeKey(fix)
+            val fuzzyDup = combinedByKey.entries.firstOrNull { (_, existing) ->
+                existing.matchDate == fix.matchDate &&
+                    fuzzyTeamMatches(existing.homeTeam, fix.homeTeam) &&
+                    fuzzyTeamMatches(existing.awayTeam, fix.awayTeam)
+            }?.key
+            if (fuzzyDup != null && fuzzyDup != key) {
+                combinedByKey.remove(fuzzyDup)
+            }
+            // Prefer direct 1xBet live/line odds over ESPN/TSDB fallback when both exist
+            combinedByKey[key] = fix
+        }
+
+        Result.success(
+            OneXBetSyncResult(
+                fixtures = combinedByKey.values.toList(),
+                usedDirect1xBet = true,
+                sourceOrigin = origin
+            )
+        )
     }
 
     suspend fun fetchOneXBetLiveUpdates(
@@ -393,7 +436,7 @@ class FootballFeedService(
             val root = JSONObject(trimmed)
             val valueArr = root.optJSONArray("Value") ?: return emptyList()
             val list = mutableListOf<LiveFootballFixture>()
-            for (i in 0 until valueArr.length().coerceAtMost(250)) {
+            for (i in 0 until valueArr.length().coerceAtMost(500)) {
                 val obj = valueArr.optJSONObject(i) ?: continue
                 val gameId = obj.optLong("I", 0L).takeIf { it > 0L }?.toString()
                     ?: obj.optString("CI").trim()

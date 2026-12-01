@@ -199,7 +199,11 @@ class MainViewModel(
     val userAccount: StateFlow<UiState<UserAccount?>> = repository.observeUserAccount(currentUserId)
         .toUiState("Failed to load wallet")
 
-    val matches: StateFlow<UiState<List<SportMatch>>> = repository.observePublicMatches(currentUserId)
+    val matches: StateFlow<UiState<List<SportMatch>>> = isAdmin
+        .flatMapLatest { admin ->
+            if (admin) repository.observeAllMatches(currentUserId)
+            else repository.observePublicMatches(currentUserId)
+        }
         .toUiState("Failed to load matches")
 
     val lotteryDraws: StateFlow<UiState<List<LotteryDraw>>> = repository.observePublicLotteryDraws(currentUserId)

@@ -1402,5 +1402,170 @@ class AutoSettleAndPauseTest {
             com.example.data.util.MyanmarTimeUtil.matchBetWindowState(finished, now6hBefore, cfg)
         )
     }
-}
 
+    @Test
+    fun myanmarGoalKyay_formatsValidatesSettlesAndSimulatesAccurately() {
+        // Formatting & Validation
+        assertTrue(AutoSettleEngine.isValidKyayLine("3="))
+        assertTrue(AutoSettleEngine.isValidKyayLine("3 +50"))
+        assertTrue(AutoSettleEngine.isValidKyayLine("3+50"))
+        assertTrue(AutoSettleEngine.isValidKyayLine("2-50"))
+        assertTrue(AutoSettleEngine.isValidKyayLine("2.5"))
+        assertFalse(AutoSettleEngine.isValidKyayLine("abc"))
+
+        assertEquals("3=", KyayFormatter.formatGoalKyayCompact("3="))
+        assertEquals("3=", KyayFormatter.formatGoalKyayCompact("3 ="))
+        assertEquals("3 +50", KyayFormatter.formatGoalKyayCompact("3+50"))
+        assertEquals("2 -50", KyayFormatter.formatGoalKyayCompact("2-50"))
+        assertTrue(KyayFormatter.formatGoalLine("3=").contains("3="))
+        assertTrue(KyayFormatter.formatGoalLine("3 +50").contains("50%"))
+
+        // 3= on total 3 goals -> PushRefund; 4 goals Over -> Win
+        val match3EqPush = SportMatch(
+            id = "m_3eq_push",
+            homeTeam = "TeamA",
+            awayTeam = "TeamB",
+            goalLine = "3=",
+            goalOdds = 1.90,
+            status = "finished",
+            homeScore = 2L,
+            awayScore = 1L
+        )
+        val pushDecision = AutoSettleEngine.evaluate(
+            BetOrder(
+                id = "o_3eq_push",
+                orderType = "body_goal",
+                selections = listOf("Over 3="),
+                matchIds = listOf("m_3eq_push"),
+                pickKeys = listOf("over"),
+                stakeKs = 10_000L,
+                multiplier = 1.90,
+                potentialPayoutKs = 19_000L,
+                status = "accepted"
+            ),
+            mapOf("m_3eq_push" to match3EqPush),
+            emptyList()
+        )
+        assertTrue(pushDecision is AutoSettleDecision.PushRefund)
+
+        val match3Plus50Exact = match3EqPush.copy(id = "m_3p50", goalLine = "3 +50")
+        val overPartial = AutoSettleEngine.evaluate(
+            BetOrder(
+                id = "o_3p50_over",
+                orderType = "body_goal",
+                selections = listOf("Over 3 +50"),
+                matchIds = listOf("m_3p50"),
+                pickKeys = listOf("over"),
+                stakeKs = 10_000L,
+                multiplier = 1.90,
+                potentialPayoutKs = 19_000L,
+                status = "accepted"
+            ),
+            mapOf("m_3p50" to match3Plus50Exact),
+            emptyList()
+        )
+        assertTrue(overPartial is AutoSettleDecision.Win)
+        assertEquals(14_500L, (overPartial as AutoSettleDecision.Win).grossPayoutKs)
+
+        val underPartial = AutoSettleEngine.evaluate(
+            BetOrder(
+                id = "o_3p50_under",
+                orderType = "body_goal",
+                selections = listOf("Under 3 +50"),
+                matchIds = listOf("m_3p50"),
+                pickKeys = listOf("under"),
+                stakeKs = 10_000L,
+                multiplier = 1.90,
+                potentialPayoutKs = 19_000L,
+                status = "accepted"
+            ),
+            mapOf("m_3p50" to match3Plus50Exact),
+            emptyList()
+        )
+        assertTrue(underPartial is AutoSettleDecision.PartialReturn)
+        assertEquals(5_000L, (underPartial as AutoSettleDecision.PartialReturn).returnKs)
+
+        // 2-50 on 2 total goals: Over loses 50%, Under wins 50%
+        val match2Minus50 = match3EqPush.copy(id = "m_2m50", goalLine = "2-50", homeScore = 1L, awayScore = 1L)
+        val simUnder = AutoSettleEngine.simulateSingleBet(
+            marketType = "goal",
+            lineText = "2-50",
+            pickSide = "under",
+            odds = 1.90,
+            stakeKs = 10_000L,
+            homeScore = 1L,
+            awayScore = 1L,
+            bettingConfig = com.example.data.model.BettingConfig(winCommissionPercent = 5.0, winCommissionBasis = "profit")
+        )
+        assertEquals(com.example.data.betting.LegOutcome.HALF_WON, simUnder.legOutcome)
+        assertEquals(14_500L, simUnder.grossReturnKs)
+        // Profit = 4,500 * 5% = 225 Ks -> Net = 14,275 Ks
+        assertEquals(225L, simUnder.commissionKs)
+        assertEquals(14_275L, simUnder.netReturnKs)
+
+        val simOverLoss = AutoSettleEngine.simulateSingleBet(
+            marketType = "goal",
+            lineText = match2Minus50.goalLine,
+            pickSide = "over",
+            odds = 1.90,
+            stakeKs = 10_000L,
+            homeScore = 1L,
+            awayScore = 1L
+        )
+        assertEquals(com.example.data.betting.LegOutcome.HALF_LOST, simOverLoss.legOutcome)
+        assertEquals(5_000L, simOverLoss.netReturnKs)
+
+        // Parlay simulator with payout commission basis & per-leg override
+        val parlayCfg = com.example.data.model.BettingConfig(
+            winCommissionPercent = 3.0,
+            winCommissionBasis = "payout",
+            parlayCommissionByLegs = mapOf("2" to 5.0)
+        )
+        val simParlay = AutoSettleEngine.simulateParlayBet(
+            legs = listOf(
+                com.example.data.betting.ParlaySimLegInput("goal", "3=", "over", 1.90, 3L, 1L),
+                com.example.data.betting.ParlaySimLegInput("body", "Home -0+50", "home", 1.90, 1L, 0L)
+            ),
+            stakeKs = 10_000L,
+            bettingConfig = parlayCfg
+        )
+        assertEquals(com.example.data.betting.LegOutcome.WON, simParlay.legOutcome)
+        assertEquals(36_100L, simParlay.grossReturnKs)
+        assertEquals(1_805L, simParlay.commissionKs)
+        assertEquals(34_295L, simParlay.netReturnKs)
+    }
+
+    @Test
+    fun sortMatchesForBoardDisplay_prioritizesOpenUpcomingAheadOfFinishedFt() {
+        val nowMs = 1_800_000_000_000L
+        val finishedOld = SportMatch(
+            id = "ft_1",
+            status = "finished",
+            liveClock = "FT",
+            kickoffEpochMs = nowMs - 7_200_000L
+        )
+        val openLater = SportMatch(
+            id = "open_2",
+            status = "open",
+            visibility = "public",
+            kickoffEpochMs = nowMs + 7_200_000L
+        )
+        val openSooner = SportMatch(
+            id = "open_1",
+            status = "open",
+            visibility = "public",
+            kickoffEpochMs = nowMs + 3_600_000L
+        )
+        val hiddenDraft = SportMatch(
+            id = "draft_1",
+            status = "open",
+            visibility = "hidden",
+            kickoffEpochMs = nowMs + 1_800_000L
+        )
+        val sorted = com.example.data.util.MyanmarTimeUtil.sortMatchesForBoardDisplay(
+            listOf(finishedOld, openLater, hiddenDraft, openSooner),
+            nowMs
+        )
+        assertEquals(listOf("open_1", "open_2", "draft_1", "ft_1"), sorted.map { it.id })
+    }
+}

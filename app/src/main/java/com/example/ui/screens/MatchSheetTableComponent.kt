@@ -1041,8 +1041,18 @@ private fun SheetRowEditorDialog(
                 OutlinedTextField(value = kickoff, onValueChange = { kickoff = it }, label = { Text("G: ကန်ချိန်") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = handicap, onValueChange = { handicap = it }, label = { Text("H: ဘော်ဒီကြေး") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = goalLine, onValueChange = { goalLine = it }, label = { Text("I: ဂိုးပေါင်း") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = goalLine, onValueChange = { goalLine = it }, label = { Text("I: ဂိုးပေါင်း (ဥပမာ 3=, 3 +50)") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                MyanmarBodyKyayQuickSelector(
+                    handicapLine = handicap,
+                    homeTeam = homeTeam,
+                    awayTeam = awayTeam,
+                    onSelectHandicap = { handicap = it }
+                )
+                MyanmarGoalKyayQuickSelector(
+                    goalLine = goalLine,
+                    onSelectGoalLine = { goalLine = it }
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = w1, onValueChange = { w1 = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("J: W1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = dr, onValueChange = { dr = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("K: သရေ") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))

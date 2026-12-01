@@ -102,12 +102,11 @@ object KyayFormatter {
             else -> !norm.startsWith("+")
         }
 
-        val cleanSpec = norm
+        val rawBody = norm
             .replace("home", "", ignoreCase = true)
             .replace("away", "", ignoreCase = true)
             .replace("draw", "", ignoreCase = true)
             .replace("even", "0", ignoreCase = true)
-            .replace("=", "")
             .replace("(", "")
             .replace(")", "")
             .trim()
@@ -115,19 +114,25 @@ object KyayFormatter {
             .removePrefix("+")
             .trim()
             .ifBlank { "0.5" }
+        val cleanSpec = when {
+            rawBody == "=" || rawBody == "0=" -> "0"
+            rawBody.startsWith("=") -> "0" + rawBody.removePrefix("=").trim()
+            rawBody.endsWith("=") -> rawBody.removeSuffix("=").trim()
+            else -> rawBody
+        }.ifBlank { "0" }
 
         val favTeam = if (favIsHome) match.homeTeam else match.awayTeam
         val dogTeam = if (favIsHome) match.awayTeam else match.homeTeam
         val explanation = describeHandicapSpec(cleanSpec)
 
         val summary = if (cleanSpec == "0" || cleanSpec == "0.0") {
-            "သရေ (0) • အနိုင်ရသည့်အသင်း အပြည့်နိုင်"
+            "သရေ (=) • အနိုင်ရသည့်အသင်း အပြည့်နိုင်"
         } else {
             "$favTeam က ပေး ($cleanSpec) • $explanation"
         }
 
-        val favBadge = if (cleanSpec == "0" || cleanSpec == "0.0") "0 (သရေ)" else "ပေး (-$cleanSpec)"
-        val dogBadge = if (cleanSpec == "0" || cleanSpec == "0.0") "0 (သရေ)" else "စား (+$cleanSpec)"
+        val favBadge = if (cleanSpec == "0" || cleanSpec == "0.0") "= (သရေ)" else "ပေး (-$cleanSpec)"
+        val dogBadge = if (cleanSpec == "0" || cleanSpec == "0.0") "= (သရေ)" else "စား (+$cleanSpec)"
 
         return HandicapDisplayInfo(
             normalizedLine = norm,
@@ -140,31 +145,52 @@ object KyayFormatter {
         )
     }
 
+    fun formatGoalKyayCompact(goalLine: String): String {
+        val clean = goalLine.trim().ifBlank { "2.5" }
+        val eqOnly = Regex("""^(\d+(?:\.\d+)?)\s*=$""").find(clean)
+        if (eqOnly != null) {
+            return "${eqOnly.groupValues[1]}="
+        }
+        val kyayMatch = Regex("""^(\d+(?:\.\d+)?)\s*=?\s*([+-])\s*(\d{1,2})$""").find(clean)
+        if (kyayMatch != null) {
+            val base = kyayMatch.groupValues[1]
+            val sign = kyayMatch.groupValues[2]
+            val pct = kyayMatch.groupValues[3]
+            return "$base $sign$pct"
+        }
+        return clean
+    }
+
     fun formatGoalLine(goalLine: String): String {
         val clean = goalLine.trim().ifBlank { "2.5" }
-        val kyayMatch = Regex("""^(\d+(?:\.\d+)?)\s*([+-])\s*(\d{1,2})$""").find(clean)
+        val eqOnly = Regex("""^(\d+(?:\.\d+)?)\s*=$""").find(clean)
+        if (eqOnly != null) {
+            val base = eqOnly.groupValues[1]
+            return "ဂိုးပေါင်း (${base}=) • $base ဂိုးထက်များမှ Over နိုင် / $base ဂိုးတိတိ ငွေပြန် (Push)"
+        }
+        val kyayMatch = Regex("""^(\d+(?:\.\d+)?)\s*=?\s*([+-])\s*(\d{1,2})$""").find(clean)
         if (kyayMatch != null) {
             val base = kyayMatch.groupValues[1]
             val sign = kyayMatch.groupValues[2]
             val pct = kyayMatch.groupValues[3]
             return if (sign == "+") {
-                "ဂိုးပေါင်း ($clean) • $base ဂိုးထက်များမှ Over နိုင် ($base ဂိုးတိတိ Over ${pct}% နိုင်)"
+                "ဂိုးပေါင်း ($base $sign$pct) • $base ဂိုးထက်များမှ Over အပြည့်နိုင် ($base ဂိုးတိတိ Over ${pct}% နိုင် / Under ${pct}% ရှုံး)"
             } else {
-                "ဂိုးပေါင်း ($clean) • $base ဂိုးထက်များမှ Over အပြည့်နိုင် ($base ဂိုးတိတိ Over ${pct}% ရှုံး)"
+                "ဂိုးပေါင်း ($base $sign$pct) • $base ဂိုးထက်များမှ Over အပြည့်နိုင် ($base ဂိုးတိတိ Over ${pct}% ရှုံး / Under ${pct}% နိုင်)"
             }
         }
         return when (clean) {
-            "2", "2.0" -> "ဂိုးပေါင်း (2.0) • ၃ ဂိုး+ Over နိုင် / ၂ ဂိုးတိတိ ငွေပြန်"
+            "2", "2.0" -> "ဂိုးပေါင်း (2=) • ၃ ဂိုး+ Over နိုင် / ၂ ဂိုးတိတိ ငွေပြန်"
             "2.5" -> "ဂိုးပေါင်း (2.5) • ၃ ဂိုးနှင့်အထက် Over နိုင် / ၂ ဂိုးအောက် Under နိုင်"
             "2.5/3" -> "ဂိုးပေါင်း (2.5/3) • ၃ ဂိုးဆို Over တစ်ဝက်နိုင် / ၄ ဂိုး+ အပြည့်နိုင်"
-            "3", "3.0" -> "ဂိုးပေါင်း (3.0) • ၄ ဂိုး+ Over နိုင် / ၃ ဂိုးတိတိ ငွေပြန်"
+            "3", "3.0" -> "ဂိုးပေါင်း (3=) • ၄ ဂိုး+ Over နိုင် / ၃ ဂိုးတိတိ ငွေပြန်"
             "3.5" -> "ဂိုးပေါင်း (3.5) • ၄ ဂိုးနှင့်အထက် Over နိုင် / ၃ ဂိုးအောက် Under နိုင်"
             else -> "ဂိုးပေါင်း ($clean) • $clean ဂိုးအထက် Over / အောက် Under"
         }
     }
 
     private fun describeHandicapSpec(spec: String): String {
-        val kyayMatch = Regex("""^(\d+(?:\.\d+)?)\s*([+-])\s*(\d{1,2})$""").find(spec)
+        val kyayMatch = Regex("""^(\d+(?:\.\d+)?)\s*=?\s*([+-])\s*(\d{1,2})$""").find(spec)
         if (kyayMatch != null) {
             val base = kyayMatch.groupValues[1]
             val sign = kyayMatch.groupValues[2]
@@ -282,7 +308,7 @@ object KyayFormatter {
         goalOdds: Double = LOTAYA_STANDARD_GOAL_ODDS
     ): String {
         val cleanH = toMyanmarKyaySpec(handicapLine)
-        val cleanG = goalLine.trim().ifBlank { "2.5" }
+        val cleanG = formatGoalKyayCompact(goalLine)
         val oddsLbl = String.format(Locale.US, "%.2f", bodyOdds)
         val gOddsLbl = String.format(Locale.US, "%.2f", goalOdds)
         return "1xBET: $cleanH ($oddsLbl) | G $cleanG ($gOddsLbl)".take(60)
@@ -295,7 +321,7 @@ object KyayFormatter {
         goalOdds: Double = LOTAYA_STANDARD_GOAL_ODDS
     ): String {
         val cleanH = toMyanmarKyaySpec(handicapLine)
-        val cleanG = goalLine.trim().ifBlank { "2.5" }
+        val cleanG = formatGoalKyayCompact(goalLine)
         val oddsLbl = String.format(Locale.US, "%.2f", bodyOdds)
         val gOddsLbl = String.format(Locale.US, "%.2f", goalOdds)
         return "555 Mix: $cleanH ($oddsLbl) | ဂိုး $cleanG ($gOddsLbl)".take(60)
@@ -313,10 +339,11 @@ object KyayFormatter {
             .removePrefix("+")
             .trim()
             .ifBlank { "0.5" }
-        return when (body) {
-            "0", "0.0" -> "$prefix="
-            "0.25", "0/0.5" -> "$prefix 0+50"
-            "0.75", "0.5/1" -> "$prefix 1-50"
+        return when {
+            body == "0" || body == "0.0" || body == "=" -> "$prefix="
+            body.startsWith("=") -> "$prefix${body}"
+            body == "0.25" || body == "0/0.5" -> "$prefix 0+50"
+            body == "0.75" || body == "0.5/1" -> "$prefix 1-50"
             else -> "$prefix-$body"
         }
     }

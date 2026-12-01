@@ -165,7 +165,13 @@ fun formatFiveFiveFiveYellowKyay(rawLine: String): String {
         .trim()
         .ifBlank { "0.5" }
 
-    val kyayRegex = Regex("""^(\d+(?:\.\d+)?)\s*([+-])\s*(\d{1,3})$""")
+    val eqOnly = Regex("""^(\d+(?:\.\d+)?)\s*=$""").find(clean)
+    if (eqOnly != null) {
+        val base = eqOnly.groupValues[1]
+        return if (base == "0" || base == "0.0") "=" else "${base}="
+    }
+
+    val kyayRegex = Regex("""^(\d+(?:\.\d+)?)\s*=?\s*([+-])\s*(\d{1,3})$""")
     val kyayMatch = kyayRegex.find(clean)
     if (kyayMatch != null) {
         val base = kyayMatch.groupValues[1]
@@ -176,7 +182,7 @@ fun formatFiveFiveFiveYellowKyay(rawLine: String): String {
     }
 
     return when (clean) {
-        "0", "0.0" -> "="
+        "=", "0", "0.0" -> "="
         "0.25", "0/0.5" -> "= +50"
         "0.75", "0.5/1" -> "1 -50"
         "1.25", "1/1.5" -> "1 +50"
@@ -430,7 +436,7 @@ fun ScreenshotMatchRowCard(
         compactKyayText(handicapInfo.normalizedLine)
     }
     val compactGoal = remember(match.goalLine) {
-        match.goalLine.trim().ifBlank { "2.5" }
+        KyayFormatter.formatGoalKyayCompact(match.goalLine)
     }
 
     val homePick = "${match.homeTeam} (${handicapInfo.homeBadge}) vs ${match.awayTeam}"

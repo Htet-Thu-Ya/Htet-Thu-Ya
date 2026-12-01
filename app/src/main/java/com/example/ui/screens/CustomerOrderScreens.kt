@@ -242,8 +242,8 @@ fun SportsOrderScreen(
         }
     }
 
-    val groupedByLeague = remember(filteredMatches) {
-        filteredMatches
+    val groupedByLeague = remember(filteredMatches, timeBucket) {
+        MyanmarTimeUtil.sortMatchesForBoardDisplay(filteredMatches, nowMs)
             .groupBy { FootballFeedService.canonicalLeagueName(it.league) }
             .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }

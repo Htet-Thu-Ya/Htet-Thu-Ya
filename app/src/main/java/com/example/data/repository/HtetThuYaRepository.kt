@@ -308,6 +308,19 @@ class HtetThuYaRepository(
         )
     }
 
+    fun observeAllMatches(userId: String): Flow<List<SportMatch>> = flow {
+        val path = "matches"
+        emitAll(
+            db.collection("matches")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SportMatch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreCatch(OperationType.LIST, path, userId)
+        )
+    }
+
     fun observePublicLotteryDraws(userId: String): Flow<List<LotteryDraw>> = flow {
         val path = "lottery_draws"
         emitAll(
@@ -2129,6 +2142,7 @@ class HtetThuYaRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("matches").document(matchId).set(matchDoc).await()
+            ensureMatchDateActiveWhenPublishing(computedMatchDate)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2213,6 +2227,12 @@ class HtetThuYaRepository(
                 fields["underOdds"] = oneXBetOdds.underOdds.coerceIn(1.01, 99.0)
             }
             db.collection("matches").document(matchId).update(fields).await()
+            if (visibility == "public" && status != "finished") {
+                val targetDate = (fields["matchDate"] as? String)?.trim().orEmpty()
+                if (targetDate.isNotBlank()) {
+                    ensureMatchDateActiveWhenPublishing(targetDate)
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2231,6 +2251,7 @@ class HtetThuYaRepository(
             val docRef = db.collection("matches").document(matchId)
             val snap = docRef.get().await()
             val curStatus = snap.getString("status").orEmpty()
+            val matchDate = snap.getString("matchDate").orEmpty().trim()
             val updates = mutableMapOf<String, Any>(
                 "visibility" to visibility,
                 "autoUpdatedAtMs" to MyanmarTimeUtil.nowMs(),
@@ -2244,12 +2265,39 @@ class HtetThuYaRepository(
                 }
             }
             docRef.update(updates).await()
+            if (visibility == "public" && curStatus != "finished" && matchDate.isNotBlank()) {
+                ensureMatchDateActiveWhenPublishing(matchDate)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun ensureMatchDateActiveWhenPublishing(matchDate: String) {
+        val cleanDate = matchDate.trim().takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) } ?: return
+        val cfgRef = db.collection("app_settings").document("board_config")
+        val cfgSnap = runCatching { cfgRef.get().await() }.getOrNull() ?: return
+        if (!cfgSnap.exists()) return
+        val cfg = cfgSnap.toObject(BoardConfig::class.java) ?: return
+        val todayIso = MyanmarTimeUtil.todayIsoDate()
+        val existingDates = cfg.activeMatchDates
+            .map { it.trim() }
+            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) && it >= todayIso }
+        val activeFilter = cfg.activeMatchDateFilter.trim().takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) && it >= todayIso }
+        val hasDateRestriction = existingDates.isNotEmpty() || activeFilter != null
+        if (!hasDateRestriction) return
+        val mergedDates = (existingDates + listOfNotNull(activeFilter) + cleanDate)
+            .distinct()
+            .sorted()
+            .take(14)
+        if (mergedDates != cfg.activeMatchDates) {
+            runCatching {
+                cfgRef.update("activeMatchDates", mergedDates).await()
+            }
         }
     }
 
@@ -2283,6 +2331,9 @@ class HtetThuYaRepository(
                 }
                 batch.commit().await()
             }
+            targets.mapNotNull { it.getString("matchDate")?.trim()?.takeIf { d -> d.isNotBlank() } }
+                .distinct()
+                .forEach { ensureMatchDateActiveWhenPublishing(it) }
             Result.success(targets.size)
         } catch (e: CancellationException) {
             throw e
@@ -4166,6 +4217,9 @@ class HtetThuYaRepository(
             }
             val fixtures = feedResult.getOrElse { throw it }
             if (fixtures.isEmpty()) {
+                if (currentConfig != null && cleanTargetDate != null) {
+                    persistBoardSyncActiveDate(adminUid, currentConfig, feedService.todayDateIso(), cleanTargetDate)
+                }
                 return Result.success(0)
             }
             val existingSnap = db.collection("matches").get().await()
@@ -4230,6 +4284,9 @@ class HtetThuYaRepository(
                             "autoUpdatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (prev.getString("visibility").isNullOrBlank()) {
+                            updateFields["visibility"] = initialVisibility
+                        }
                         if (fixRank >= prevRank) {
                             updateFields["status"] = fix.status
                         }
@@ -4241,37 +4298,7 @@ class HtetThuYaRepository(
             }
 
             if (currentConfig != null) {
-                val todayIso = feedService.todayDateIso()
-                val nextActiveFilter = when {
-                    cleanTargetDate != null -> cleanTargetDate
-                    currentConfig.activeMatchDateFilter.isNotBlank() && currentConfig.activeMatchDateFilter < todayIso -> ""
-                    else -> currentConfig.activeMatchDateFilter.trim().take(20)
-                }
-                db.collection("app_settings").document("board_config").set(
-                    mapOf(
-                        "autoSyncDailyMatches" to currentConfig.autoSyncDailyMatches,
-                        "autoSyncLiveResults" to currentConfig.autoSyncLiveResults,
-                        "lastSyncedDate" to todayIso,
-                        "allowedLeagues" to currentConfig.allowedLeagues.take(80),
-                        "autoSyncOneExpress" to currentConfig.autoSyncOneExpress,
-                        "autoSyncFiveFiveFive" to currentConfig.autoSyncFiveFiveFive,
-                        "googleSheetCsvUrl" to currentConfig.googleSheetCsvUrl.trim().take(500),
-                        "googleSheetEditUrl" to currentConfig.googleSheetEditUrl.trim().take(500),
-                        "googleSheetWebhookUrl" to currentConfig.googleSheetWebhookUrl.trim().take(500),
-                        "autoTwoWaySheetSync" to currentConfig.autoTwoWaySheetSync,
-                        "activeMatchDateFilter" to nextActiveFilter,
-                        "activeMatchDates" to currentConfig.activeMatchDates.ifEmpty {
-                            if (nextActiveFilter.isNotBlank()) listOf(nextActiveFilter) else emptyList()
-                        }.take(14),
-                        "betCutoffMode" to (if (currentConfig.betCutoffMode == "manual") "manual" else "auto"),
-                        "betCutoffMinutes" to currentConfig.betCutoffMinutes.coerceIn(0, 180),
-                        "betOpenHoursBefore" to currentConfig.betOpenHoursBefore.coerceIn(0, 168),
-                        "autoHideUntilOddsEdited" to currentConfig.autoHideUntilOddsEdited,
-                        "autoPublishOnOddsEdit" to currentConfig.autoPublishOnOddsEdit,
-                        "updatedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                persistBoardSyncActiveDate(adminUid, currentConfig, feedService.todayDateIso(), cleanTargetDate)
             }
             Result.success(syncedCount)
         } catch (e: CancellationException) {
@@ -4280,6 +4307,51 @@ class HtetThuYaRepository(
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
+    }
+
+    private suspend fun persistBoardSyncActiveDate(
+        adminUid: String,
+        currentConfig: BoardConfig,
+        todayIso: String,
+        cleanTargetDate: String?
+    ) {
+        val nextActiveFilter = when {
+            cleanTargetDate != null -> cleanTargetDate
+            currentConfig.activeMatchDateFilter.isNotBlank() && currentConfig.activeMatchDateFilter < todayIso -> ""
+            else -> currentConfig.activeMatchDateFilter.trim().take(20)
+        }
+        val cleanedExistingDates = currentConfig.activeMatchDates
+            .map { it.trim() }
+            .filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) && it >= todayIso }
+        val nextActiveDates = when {
+            cleanTargetDate != null -> (cleanedExistingDates + cleanTargetDate).distinct().sorted().take(14)
+            cleanedExistingDates.isNotEmpty() -> cleanedExistingDates.distinct().sorted().take(14)
+            nextActiveFilter.isNotBlank() -> listOf(nextActiveFilter)
+            else -> emptyList()
+        }
+        db.collection("app_settings").document("board_config").set(
+            mapOf(
+                "autoSyncDailyMatches" to currentConfig.autoSyncDailyMatches,
+                "autoSyncLiveResults" to currentConfig.autoSyncLiveResults,
+                "lastSyncedDate" to todayIso,
+                "allowedLeagues" to currentConfig.allowedLeagues.take(80),
+                "autoSyncOneExpress" to currentConfig.autoSyncOneExpress,
+                "autoSyncFiveFiveFive" to currentConfig.autoSyncFiveFiveFive,
+                "googleSheetCsvUrl" to currentConfig.googleSheetCsvUrl.trim().take(500),
+                "googleSheetEditUrl" to currentConfig.googleSheetEditUrl.trim().take(500),
+                "googleSheetWebhookUrl" to currentConfig.googleSheetWebhookUrl.trim().take(500),
+                "autoTwoWaySheetSync" to currentConfig.autoTwoWaySheetSync,
+                "activeMatchDateFilter" to nextActiveFilter,
+                "activeMatchDates" to nextActiveDates,
+                "betCutoffMode" to (if (currentConfig.betCutoffMode == "manual") "manual" else "auto"),
+                "betCutoffMinutes" to currentConfig.betCutoffMinutes.coerceIn(0, 180),
+                "betOpenHoursBefore" to currentConfig.betOpenHoursBefore.coerceIn(0, 168),
+                "autoHideUntilOddsEdited" to currentConfig.autoHideUntilOddsEdited,
+                "autoPublishOnOddsEdit" to currentConfig.autoPublishOnOddsEdit,
+                "updatedBy" to adminUid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
     }
 
     data class BoardSyncOutcome(
@@ -4316,6 +4388,9 @@ class HtetThuYaRepository(
                 }.getOrElse { throw it }
             }
             if (fixtures.isEmpty()) {
+                if (currentConfig != null && cleanTargetDate != null) {
+                    persistBoardSyncActiveDate(adminUid, currentConfig, feedService.todayDateIso(), cleanTargetDate)
+                }
                 return Result.success(BoardSyncOutcome(0))
             }
             val existingSnap = db.collection("matches").get().await()
@@ -4414,6 +4489,9 @@ class HtetThuYaRepository(
                             "autoUpdatedAtMs" to nowMs,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (prev.getString("visibility").isNullOrBlank()) {
+                            updateFields["visibility"] = initialVisibility
+                        }
                         if (fixRank >= prevRank) {
                             updateFields["status"] = fix.status
                         }
@@ -4458,37 +4536,7 @@ class HtetThuYaRepository(
             }
 
             if (currentConfig != null) {
-                val todayIso = feedService.todayDateIso()
-                val nextActiveFilter = when {
-                    cleanTargetDate != null -> cleanTargetDate
-                    currentConfig.activeMatchDateFilter.isNotBlank() && currentConfig.activeMatchDateFilter < todayIso -> ""
-                    else -> currentConfig.activeMatchDateFilter.trim().take(20)
-                }
-                db.collection("app_settings").document("board_config").set(
-                    mapOf(
-                        "autoSyncDailyMatches" to currentConfig.autoSyncDailyMatches,
-                        "autoSyncLiveResults" to currentConfig.autoSyncLiveResults,
-                        "lastSyncedDate" to todayIso,
-                        "allowedLeagues" to currentConfig.allowedLeagues.take(80),
-                        "autoSyncOneExpress" to currentConfig.autoSyncOneExpress,
-                        "autoSyncFiveFiveFive" to currentConfig.autoSyncFiveFiveFive,
-                        "googleSheetCsvUrl" to currentConfig.googleSheetCsvUrl.trim().take(500),
-                        "googleSheetEditUrl" to currentConfig.googleSheetEditUrl.trim().take(500),
-                        "googleSheetWebhookUrl" to currentConfig.googleSheetWebhookUrl.trim().take(500),
-                        "autoTwoWaySheetSync" to currentConfig.autoTwoWaySheetSync,
-                        "activeMatchDateFilter" to nextActiveFilter,
-                        "activeMatchDates" to currentConfig.activeMatchDates.ifEmpty {
-                            if (nextActiveFilter.isNotBlank()) listOf(nextActiveFilter) else emptyList()
-                        }.take(14),
-                        "betCutoffMode" to (if (currentConfig.betCutoffMode == "manual") "manual" else "auto"),
-                        "betCutoffMinutes" to currentConfig.betCutoffMinutes.coerceIn(0, 180),
-                        "betOpenHoursBefore" to currentConfig.betOpenHoursBefore.coerceIn(0, 168),
-                        "autoHideUntilOddsEdited" to currentConfig.autoHideUntilOddsEdited,
-                        "autoPublishOnOddsEdit" to currentConfig.autoPublishOnOddsEdit,
-                        "updatedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                persistBoardSyncActiveDate(adminUid, currentConfig, feedService.todayDateIso(), cleanTargetDate)
             }
             Result.success(BoardSyncOutcome(syncedCount))
         } catch (e: CancellationException) {

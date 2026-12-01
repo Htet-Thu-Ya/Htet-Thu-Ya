@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,6 +90,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.ui.platform.LocalContext
+import com.example.data.betting.AutoSettleEngine
 import com.example.data.betting.KyayFormatter
 import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.FullScreenReceiptDialog
@@ -172,6 +174,30 @@ fun AddMatchDialog(
         )
     }
 
+    var lastAutoOneExp by remember {
+        mutableStateOf(KyayFormatter.formatOneExpressKyay("Home -0.5", "2.5", 1.90, 1.90))
+    }
+    var lastAutoFff by remember {
+        mutableStateOf(KyayFormatter.formatFiveFiveFiveKyay("Home -0.5", "2.5", 1.90, 1.90))
+    }
+    fun syncKyayLabels(
+        nextH: String = handicap,
+        nextG: String = goalLine,
+        nextBO: Double = bodyOdds.toDoubleOrNull() ?: 1.90,
+        nextGO: Double = goalOdds.toDoubleOrNull() ?: 1.90
+    ) {
+        val nextOne = KyayFormatter.formatOneExpressKyay(nextH, nextG, nextBO, nextGO)
+        if (boardMode == "one_express" && (oneExpKyay.isBlank() || oneExpKyay == lastAutoOneExp)) {
+            oneExpKyay = nextOne
+        }
+        lastAutoOneExp = nextOne
+        val nextFff = KyayFormatter.formatFiveFiveFiveKyay(nextH, nextG, nextBO, nextGO)
+        if (boardMode == "five_five_five" && (fffKyay.isBlank() || fffKyay == lastAutoFff)) {
+            fffKyay = nextFff
+        }
+        lastAutoFff = nextFff
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -192,12 +218,14 @@ fun AddMatchDialog(
                     FilterChip(
                         selected = matchDate == todayIso,
                         onClick = { matchDate = todayIso },
-                        label = { Text("ယနေ့") }
+                        label = { Text("ယနေ့") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = matchDate == tomorrowIso,
                         onClick = { matchDate = tomorrowIso },
-                        label = { Text("မနက်ဖြန်") }
+                        label = { Text("မနက်ဖြန်") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
                 OutlinedTextField(
@@ -210,8 +238,42 @@ fun AddMatchDialog(
                 OutlinedTextField(value = home, onValueChange = { home = it }, label = { Text("အိမ်ရှင် အသင်း") }, singleLine = true)
                 OutlinedTextField(value = away, onValueChange = { away = it }, label = { Text("ဧည့်သည် အသင်း") }, singleLine = true)
                 OutlinedTextField(value = kickoff, onValueChange = { kickoff = it }, label = { Text("ကန်ချိန်") }, singleLine = true)
-                OutlinedTextField(value = handicap, onValueChange = { handicap = it }, label = { Text("ဘော်ဒီ ကြေး") }, singleLine = true)
-                OutlinedTextField(value = goalLine, onValueChange = { goalLine = it }, label = { Text("ဂိုးပေါင်း") }, singleLine = true)
+                OutlinedTextField(
+                    value = handicap,
+                    onValueChange = {
+                        handicap = it
+                        syncKyayLabels(nextH = it)
+                    },
+                    label = { Text("ဘော်ဒီ ကြေး (ဥပမာ Home -0+50)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("dialog_handicap_input")
+                )
+                MyanmarBodyKyayQuickSelector(
+                    handicapLine = handicap,
+                    homeTeam = home,
+                    awayTeam = away,
+                    onSelectHandicap = { next ->
+                        handicap = next
+                        syncKyayLabels(nextH = next)
+                    }
+                )
+                OutlinedTextField(
+                    value = goalLine,
+                    onValueChange = {
+                        goalLine = it
+                        syncKyayLabels(nextG = it)
+                    },
+                    label = { Text("ဂိုးပေါင်း (ဥပမာ 3=, 3 +50, 2-50, 2.5)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("dialog_goal_line_input")
+                )
+                MyanmarGoalKyayQuickSelector(
+                    goalLine = goalLine,
+                    onSelectGoalLine = { next ->
+                        goalLine = next
+                        syncKyayLabels(nextG = next)
+                    }
+                )
                 if (boardMode == "one_express") {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
@@ -275,7 +337,11 @@ fun AddMatchDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = bodyOdds,
-                        onValueChange = { bodyOdds = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = {
+                            val filtered = it.filter { c -> c.isDigit() || c == '.' }
+                            bodyOdds = filtered
+                            syncKyayLabels(nextBO = filtered.toDoubleOrNull() ?: 1.90)
+                        },
                         label = { Text("Body Odds") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -283,7 +349,11 @@ fun AddMatchDialog(
                     )
                     OutlinedTextField(
                         value = goalOdds,
-                        onValueChange = { goalOdds = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = {
+                            val filtered = it.filter { c -> c.isDigit() || c == '.' }
+                            goalOdds = filtered
+                            syncKyayLabels(nextGO = filtered.toDoubleOrNull() ?: 1.90)
+                        },
                         label = { Text("Goal Odds") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -436,6 +506,29 @@ fun EditMatchResultDialog(
         )
     }
     val isOneExpress = boardMode == "one_express" || match.boardSource == "one_express"
+    var lastAutoOneExp by remember(match.id) {
+        mutableStateOf(KyayFormatter.formatOneExpressKyay(match.handicapLine, match.goalLine, match.bodyOdds, match.goalOdds))
+    }
+    var lastAutoFff by remember(match.id) {
+        mutableStateOf(KyayFormatter.formatFiveFiveFiveKyay(match.handicapLine, match.goalLine, match.bodyOdds, match.goalOdds))
+    }
+    fun syncEditKyayLabels(
+        nextH: String = handicapLine,
+        nextG: String = goalLine,
+        nextBO: Double = bodyOdds.toDoubleOrNull() ?: match.bodyOdds,
+        nextGO: Double = goalOdds.toDoubleOrNull() ?: match.goalOdds
+    ) {
+        val nextOne = KyayFormatter.formatOneExpressKyay(nextH, nextG, nextBO, nextGO)
+        if (isOneExpress && (oneExpKyay.isBlank() || oneExpKyay == lastAutoOneExp)) {
+            oneExpKyay = nextOne
+        }
+        lastAutoOneExp = nextOne
+        val nextFff = KyayFormatter.formatFiveFiveFiveKyay(nextH, nextG, nextBO, nextGO)
+        if ((boardMode == "five_five_five" || match.boardSource == "five_five_five") && (fffKyay.isBlank() || fffKyay == lastAutoFff)) {
+            fffKyay = nextFff
+        }
+        lastAutoFff = nextFff
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -533,8 +626,42 @@ fun EditMatchResultDialog(
                 OutlinedTextField(value = homeTeam, onValueChange = { homeTeam = it }, label = { Text("အိမ်ရှင် အသင်း") }, singleLine = true)
                 OutlinedTextField(value = awayTeam, onValueChange = { awayTeam = it }, label = { Text("ဧည့်သည် အသင်း") }, singleLine = true)
                 OutlinedTextField(value = kickoffLabel, onValueChange = { kickoffLabel = it }, label = { Text("ကန်ချိန်") }, singleLine = true)
-                OutlinedTextField(value = handicapLine, onValueChange = { handicapLine = it }, label = { Text("ဘော်ဒီ ကြေး") }, singleLine = true)
-                OutlinedTextField(value = goalLine, onValueChange = { goalLine = it }, label = { Text("ဂိုးပေါင်း") }, singleLine = true)
+                OutlinedTextField(
+                    value = handicapLine,
+                    onValueChange = {
+                        handicapLine = it
+                        syncEditKyayLabels(nextH = it)
+                    },
+                    label = { Text("ဘော်ဒီ ကြေး (ဥပမာ Home -0+50)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("edit_dialog_handicap_input")
+                )
+                MyanmarBodyKyayQuickSelector(
+                    handicapLine = handicapLine,
+                    homeTeam = homeTeam,
+                    awayTeam = awayTeam,
+                    onSelectHandicap = { next ->
+                        handicapLine = next
+                        syncEditKyayLabels(nextH = next)
+                    }
+                )
+                OutlinedTextField(
+                    value = goalLine,
+                    onValueChange = {
+                        goalLine = it
+                        syncEditKyayLabels(nextG = it)
+                    },
+                    label = { Text("ဂိုးပေါင်း (ဥပမာ 3=, 3 +50, 2-50, 2.5)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("edit_dialog_goal_line_input")
+                )
+                MyanmarGoalKyayQuickSelector(
+                    goalLine = goalLine,
+                    onSelectGoalLine = { next ->
+                        goalLine = next
+                        syncEditKyayLabels(nextG = next)
+                    }
+                )
                 if (isOneExpress) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
@@ -598,7 +725,11 @@ fun EditMatchResultDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = bodyOdds,
-                        onValueChange = { bodyOdds = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = {
+                            val filtered = it.filter { c -> c.isDigit() || c == '.' }
+                            bodyOdds = filtered
+                            syncEditKyayLabels(nextBO = filtered.toDoubleOrNull() ?: match.bodyOdds)
+                        },
                         label = { Text("Body Odds") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -606,7 +737,11 @@ fun EditMatchResultDialog(
                     )
                     OutlinedTextField(
                         value = goalOdds,
-                        onValueChange = { goalOdds = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = {
+                            val filtered = it.filter { c -> c.isDigit() || c == '.' }
+                            goalOdds = filtered
+                            syncEditKyayLabels(nextGO = filtered.toDoubleOrNull() ?: match.goalOdds)
+                        },
                         label = { Text("Goal Odds") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -700,6 +835,105 @@ fun EditMatchResultDialog(
             TextButton(onClick = onDismiss) { Text("ပိတ်မည်") }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MyanmarBodyKyayQuickSelector(
+    handicapLine: String,
+    homeTeam: String,
+    awayTeam: String,
+    onSelectHandicap: (String) -> Unit
+) {
+    val cleanLower = handicapLine.trim().lowercase(java.util.Locale.US)
+    val isAway = cleanLower.startsWith("away")
+    val bodyPart = handicapLine.trim()
+        .replace("home", "", ignoreCase = true)
+        .replace("away", "", ignoreCase = true)
+        .trim()
+        .removePrefix("-")
+        .trim()
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = !isAway,
+                onClick = {
+                    val suffix = bodyPart.ifBlank { "0.5" }
+                    onSelectHandicap("Home -$suffix")
+                },
+                label = { Text("အိမ်ရှင် ပေး") },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            FilterChip(
+                selected = isAway,
+                onClick = {
+                    val suffix = bodyPart.ifBlank { "0.5" }
+                    onSelectHandicap("Away -$suffix")
+                },
+                label = { Text("ဧည့်သည် ပေး") },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("0=" to "=", "0+50" to "0+50", "0-50" to "0-50", "0.5" to "0.5", "1-50" to "1-50", "1=" to "1=", "1+50" to "1+50", "1.5" to "1.5").forEach { (value, label) ->
+                FilterChip(
+                    selected = bodyPart.equals(value, ignoreCase = true) || (value == "0=" && (bodyPart == "0" || bodyPart == "=")),
+                    onClick = {
+                        val side = if (isAway) "Away" else "Home"
+                        onSelectHandicap("$side -$value")
+                    },
+                    label = { Text(label) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+        val preview = remember(handicapLine, homeTeam, awayTeam) {
+            KyayFormatter.formatHandicap(
+                SportMatch(
+                    homeTeam = homeTeam.ifBlank { "အိမ်ရှင်" },
+                    awayTeam = awayTeam.ifBlank { "ဧည့်သည်" },
+                    handicapLine = handicapLine
+                )
+            ).summaryText
+        }
+        Text(
+            text = preview,
+            color = InkMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MyanmarGoalKyayQuickSelector(
+    goalLine: String,
+    onSelectGoalLine: (String) -> Unit
+) {
+    val isValid = remember(goalLine) { AutoSettleEngine.isValidKyayLine(goalLine) }
+    val normalized = goalLine.trim()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("2=", "2 +50", "2.5", "3-50", "3=", "3 +50", "3.5").forEach { preset ->
+                FilterChip(
+                    selected = normalized.replace(" ", "").equals(preset.replace(" ", ""), ignoreCase = true),
+                    onClick = { onSelectGoalLine(preset) },
+                    label = { Text(preset) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("goal_kyay_chip_${preset.replace(" ", "")}")
+                )
+            }
+        }
+        Text(
+            text = if (isValid) {
+                KyayFormatter.formatGoalLine(goalLine)
+            } else {
+                "ဂိုးပေါင်းကြေး ပုံစံ မမှန်ပါ — ဥပမာ 3=, 3 +50, 2-50, 2.5 ထည့်ပါ"
+            },
+            color = if (isValid) InkMuted else AdminCrimson,
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
 }
 
 @Composable

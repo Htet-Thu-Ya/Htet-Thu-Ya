@@ -31,6 +31,27 @@ data class AutoSettleSummary(
     val pushCount: Int = 0
 )
 
+data class PayoutSimulationResult(
+    val legOutcome: LegOutcome,
+    val ratio: Double,
+    val stakeKs: Long,
+    val grossReturnKs: Long,
+    val commissionKs: Long,
+    val netReturnKs: Long,
+    val customerNetProfitKs: Long,
+    val houseProfitLossKs: Long,
+    val outcomeLabelMm: String
+)
+
+data class ParlaySimLegInput(
+    val marketType: String, // "body", "goal", "1x2"
+    val lineText: String,
+    val pickSide: String, // "home","away","over","under","w1","draw","w2"
+    val odds: Double,
+    val homeScore: Long,
+    val awayScore: Long
+)
+
 object AutoSettleEngine {
 
     private data class LineSpec(
@@ -324,11 +345,12 @@ object AutoSettleEngine {
     internal fun evaluateHandicapLeg(match: SportMatch, pickSide: String): Double? {
         val raw = KyayFormatter.normalizeLegacyHandicap(match)
         val lower = raw.lowercase()
-        val hasLeadingPlus = Regex("""(?:^|\s)\+\s*\d""").containsMatchIn(lower)
+        val cleanedForSide = lower.replace("=", "0")
+        val hasLeadingPlus = Regex("""^(?:home|away)?\s*\+\s*\d""").containsMatchIn(cleanedForSide)
         val favIsHome = when {
             lower.startsWith("away") -> hasLeadingPlus
             lower.startsWith("home") -> !hasLeadingPlus
-            else -> !raw.startsWith("+")
+            else -> !raw.trimStart().startsWith("+")
         }
 
         val cleanedNumber = raw
@@ -336,7 +358,6 @@ object AutoSettleEngine {
             .replace("away", "", ignoreCase = true)
             .replace("draw", "", ignoreCase = true)
             .replace("even", "0", ignoreCase = true)
-            .replace("=", "")
             .replace("(", "")
             .replace(")", "")
             .trim()
@@ -382,8 +403,28 @@ object AutoSettleEngine {
     }
 
     private fun parseLineSpec(raw: String): LineSpec? {
-        val text = raw.trim()
-        if (text.isBlank()) return null
+        val rawTrimmed = raw.trim()
+        if (rawTrimmed.isBlank()) return null
+
+        // Normalize Myanmar "=" notation:
+        // "=" or "0=" -> "0"
+        // "= +50" / "=+50" -> "0+50"
+        // "3=" / "3 =" -> base 3.0 with push (pct = 0.0)
+        // "3=+50" / "3= +50" -> base 3.0 with +50%
+        val equalsOnlyRegex = Regex("""^(\d+(?:\.\d+)?)\s*=$""")
+        val equalsOnlyMatch = equalsOnlyRegex.find(rawTrimmed)
+        if (equalsOnlyMatch != null) {
+            val base = equalsOnlyMatch.groupValues[1].toDoubleOrNull() ?: return null
+            return LineSpec(baseGoal = base, kyaySignedPct = 0.0)
+        }
+        val text = when {
+            rawTrimmed == "=" -> "0="
+            rawTrimmed.startsWith("=") -> "0" + rawTrimmed.removePrefix("=").trim()
+            else -> rawTrimmed
+        }
+        if (text == "0=") {
+            return LineSpec(baseGoal = 0.0, kyaySignedPct = 0.0)
+        }
 
         // Split ball format e.g. "2.5/3" or "0.5/1"
         if (text.contains("/")) {
@@ -393,8 +434,8 @@ object AutoSettleEngine {
             }
         }
 
-        // Myanmar Kyay format e.g. "0+50", "1-30", "3-30", "2+50"
-        val kyayRegex = Regex("""^(\d+(?:\.\d+)?)\s*([+-])\s*(\d{1,2})$""")
+        // Myanmar Kyay format e.g. "0+50", "1-30", "3 +50", "3+50", "2-50", "3=+50"
+        val kyayRegex = Regex("""^(\d+(?:\.\d+)?)\s*=?\s*([+-])\s*(\d{1,2})$""")
         val kyayMatch = kyayRegex.find(text)
         if (kyayMatch != null) {
             val base = kyayMatch.groupValues[1].toDoubleOrNull() ?: return null
@@ -405,5 +446,185 @@ object AutoSettleEngine {
 
         val plain = text.toDoubleOrNull() ?: return null
         return LineSpec(baseGoal = plain, kyaySignedPct = null)
+    }
+
+    fun isValidKyayLine(raw: String): Boolean {
+        val cleaned = raw
+            .replace("home", "", ignoreCase = true)
+            .replace("away", "", ignoreCase = true)
+            .replace("draw", "", ignoreCase = true)
+            .replace("even", "0", ignoreCase = true)
+            .replace("(", "")
+            .replace(")", "")
+            .trim()
+            .removePrefix("-")
+            .removePrefix("+")
+            .trim()
+        return parseLineSpec(cleaned) != null
+    }
+
+    private fun outcomeLabelForRatio(ratio: Double): Pair<LegOutcome, String> = when {
+        ratio >= 0.999 -> LegOutcome.WON to "အပြည့်နိုင် (+100%)"
+        ratio > 0.001 -> {
+            val pct = kotlin.math.round(ratio * 100.0).toInt()
+            LegOutcome.HALF_WON to "${pct}% နိုင် (+${pct}%)"
+        }
+        ratio in -0.001..0.001 -> LegOutcome.PUSH to "သရေ ငွေပြန် (Push)"
+        ratio > -0.999 -> {
+            val pct = kotlin.math.round(abs(ratio) * 100.0).toInt()
+            LegOutcome.HALF_LOST to "${pct}% ရှုံး (-${pct}%)"
+        }
+        else -> LegOutcome.LOST to "အပြည့်ရှုံး (-100%)"
+    }
+
+    private fun legRatioToMultiplier(ratio: Double, odds: Double): Double {
+        val safeOdds = odds.coerceAtLeast(1.0)
+        return when {
+            ratio <= -0.999 -> 0.0
+            ratio >= 0.0 -> 1.0 + (safeOdds - 1.0) * ratio
+            else -> (1.0 + ratio).coerceAtLeast(0.0)
+        }
+    }
+
+    fun simulateSingleBet(
+        marketType: String, // "body", "goal", "1x2"
+        lineText: String,
+        pickSide: String, // "home","away","over","under","w1","draw","w2"
+        odds: Double,
+        stakeKs: Long,
+        homeScore: Long,
+        awayScore: Long,
+        bettingConfig: BettingConfig = BettingConfig(),
+        overrideCommPct: Double? = null
+    ): PayoutSimulationResult {
+        val safeStake = stakeKs.coerceAtLeast(0L)
+        val simMatch = SportMatch(
+            homeTeam = "Home",
+            awayTeam = "Away",
+            handicapLine = if (marketType == "body") lineText else "Home -0.5",
+            goalLine = if (marketType == "goal") lineText else "2.5",
+            bodyOdds = odds,
+            goalOdds = odds,
+            win1Odds = odds,
+            drawOdds = odds,
+            win2Odds = odds,
+            overOdds = odds,
+            underOdds = odds,
+            status = "finished",
+            homeScore = homeScore,
+            awayScore = awayScore
+        )
+        val ratio = when (pickSide) {
+            "w1" -> if (homeScore > awayScore) 1.0 else -1.0
+            "draw" -> if (homeScore == awayScore) 1.0 else -1.0
+            "w2" -> if (awayScore > homeScore) 1.0 else -1.0
+            "home", "away" -> evaluateHandicapLeg(simMatch, pickSide) ?: 0.0
+            "over", "under" -> evaluateGoalLineLeg(simMatch, pickSide) ?: 0.0
+            else -> 0.0
+        }
+        val (legOutcome, labelMm) = outcomeLabelForRatio(ratio)
+        val returnMult = legRatioToMultiplier(ratio, odds)
+        val grossReturnKs = (safeStake * returnMult).roundToLong()
+        val applyComm = grossReturnKs > safeStake
+        val (commKs, netReturnKs) = if (applyComm) {
+            bettingConfig.computeCommissionAndNet(safeStake, grossReturnKs, overrideCommPct)
+        } else {
+            0L to grossReturnKs
+        }
+        return PayoutSimulationResult(
+            legOutcome = legOutcome,
+            ratio = ratio,
+            stakeKs = safeStake,
+            grossReturnKs = grossReturnKs,
+            commissionKs = commKs,
+            netReturnKs = netReturnKs,
+            customerNetProfitKs = netReturnKs - safeStake,
+            houseProfitLossKs = safeStake - netReturnKs,
+            outcomeLabelMm = labelMm
+        )
+    }
+
+    fun simulateParlayBet(
+        legs: List<ParlaySimLegInput>,
+        stakeKs: Long,
+        bettingConfig: BettingConfig = BettingConfig(),
+        overrideCommPct: Double? = null
+    ): PayoutSimulationResult {
+        val safeStake = stakeKs.coerceAtLeast(0L)
+        if (legs.isEmpty()) {
+            return PayoutSimulationResult(
+                legOutcome = LegOutcome.PENDING,
+                ratio = 0.0,
+                stakeKs = safeStake,
+                grossReturnKs = 0L,
+                commissionKs = 0L,
+                netReturnKs = 0L,
+                customerNetProfitKs = -safeStake,
+                houseProfitLossKs = safeStake,
+                outcomeLabelMm = "ပွဲစဉ် မရွေးရသေးပါ"
+            )
+        }
+        var combinedMult = 1.0
+        var hasLoss = false
+        legs.forEach { leg ->
+            val single = simulateSingleBet(
+                marketType = leg.marketType,
+                lineText = leg.lineText,
+                pickSide = leg.pickSide,
+                odds = leg.odds,
+                stakeKs = 1000L,
+                homeScore = leg.homeScore,
+                awayScore = leg.awayScore,
+                bettingConfig = bettingConfig,
+                overrideCommPct = 0.0
+            )
+            if (single.ratio <= -0.999) {
+                hasLoss = true
+                combinedMult = 0.0
+                return@forEach
+            }
+            combinedMult *= legRatioToMultiplier(single.ratio, leg.odds)
+        }
+        if (hasLoss || combinedMult <= 0.001) {
+            return PayoutSimulationResult(
+                legOutcome = LegOutcome.LOST,
+                ratio = -1.0,
+                stakeKs = safeStake,
+                grossReturnKs = 0L,
+                commissionKs = 0L,
+                netReturnKs = 0L,
+                customerNetProfitKs = -safeStake,
+                houseProfitLossKs = safeStake,
+                outcomeLabelMm = "မောင်းပြုတ် (-100%)"
+            )
+        }
+        val grossReturnKs = (safeStake * combinedMult).roundToLong()
+        val effectivePct = overrideCommPct ?: bettingConfig.resolveCommissionPercent("parlay", legs.size)
+        val (commKs, netReturnKs) = if (grossReturnKs > safeStake) {
+            bettingConfig.computeCommissionAndNet(safeStake, grossReturnKs, effectivePct)
+        } else {
+            0L to grossReturnKs
+        }
+        val outcome = when {
+            grossReturnKs > safeStake -> LegOutcome.WON
+            grossReturnKs == safeStake -> LegOutcome.PUSH
+            else -> LegOutcome.HALF_LOST
+        }
+        val labelMm = when (outcome) {
+            LegOutcome.WON -> "မောင်းအောင် (+x${String.format(java.util.Locale.US, "%.2f", combinedMult)})"
+            LegOutcome.PUSH -> "မောင်းသရေ ငွေပြန် (Push)"
+            else -> "တစ်ဝက်ရှုံး ပြန်အမ်းငွေ"
+        }
+        return PayoutSimulationResult(
+            legOutcome = outcome,
+            ratio = if (outcome == LegOutcome.WON) 1.0 else if (outcome == LegOutcome.PUSH) 0.0 else -0.5,
+            stakeKs = safeStake,
+            grossReturnKs = grossReturnKs,
+            commissionKs = commKs,
+            netReturnKs = netReturnKs,
+            customerNetProfitKs = netReturnKs - safeStake,
+            houseProfitLossKs = safeStake - netReturnKs,
+            outcomeLabelMm = labelMm
+        )
     }
 }

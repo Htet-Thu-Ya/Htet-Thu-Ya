@@ -350,4 +350,37 @@ object MyanmarTimeUtil {
     fun isMatchStartedOrExpired(match: SportMatch, nowMs: Long = System.currentTimeMillis()): Boolean {
         return !isMatchBettable(match, nowMs, null)
     }
+
+    fun sortMatchesForBoardDisplay(
+        matches: List<SportMatch>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<SportMatch> {
+        fun priorityTier(m: SportMatch): Int {
+            val isFt = m.status == "finished" ||
+                m.liveClock.equals("FT", ignoreCase = true) ||
+                m.kickoffLabel.equals("FT", ignoreCase = true)
+            return when {
+                isFt -> 3
+                m.status == "open" && m.visibility != "hidden" -> 0
+                m.status == "open" -> 1
+                else -> 2
+            }
+        }
+        return matches.sortedWith { a, b ->
+            val tierA = priorityTier(a)
+            val tierB = priorityTier(b)
+            if (tierA != tierB) return@sortedWith tierA.compareTo(tierB)
+            val kA = resolveMatchKickoffEpochMs(a, nowMs)
+            val kB = resolveMatchKickoffEpochMs(b, nowMs)
+            if (tierA == 3) {
+                // Finished: newest kickoff first
+                kB.compareTo(kA)
+            } else {
+                // Active/draft/live: soonest kickoff first (unknown kickoffs last within tier)
+                val effA = if (kA > 0L) kA else Long.MAX_VALUE
+                val effB = if (kB > 0L) kB else Long.MAX_VALUE
+                effA.compareTo(effB)
+            }
+        }
+    }
 }
