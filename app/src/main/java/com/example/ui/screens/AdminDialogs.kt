@@ -851,7 +851,7 @@ fun MyanmarBodyKyayQuickSelector(
         .replace("home", "", ignoreCase = true)
         .replace("away", "", ignoreCase = true)
         .trim()
-        .removePrefix("-")
+        .trimStart('-', '+')
         .trim()
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

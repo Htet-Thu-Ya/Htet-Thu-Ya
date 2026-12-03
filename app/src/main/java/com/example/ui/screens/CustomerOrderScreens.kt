@@ -203,11 +203,7 @@ fun SportsOrderScreen(
                     (st == MatchBetWindowState.OPEN || st == MatchBetWindowState.CUTOFF_CLOSED)
                 if (!boardOk) return@filter false
                 if (adminActiveDates.isEmpty()) true
-                else {
-                    val kickoff = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
-                    m.matchDate in adminActiveDates ||
-                        adminActiveDates.any { d -> MyanmarTimeUtil.isWithin30HourWindow(kickoff, d) }
-                }
+                else MyanmarTimeUtil.isMatchInAnySlateDate(m, adminActiveDates, nowMs)
             }
             else -> emptyList()
         }

@@ -673,8 +673,10 @@ class MainViewModel(
                     autoSyncedSession = true
                     if (cfg.autoSyncDailyMatches && cfg.lastSyncedDate != today && !noLeaguesSelected) {
                         repository.syncDailyMatchesFromFeed(feedService, listOf(0, 1), cfg)
-                    } else if (cfg.autoSyncLiveResults) {
+                    }
+                    if (cfg.autoSyncLiveResults) {
                         repository.syncLiveMatchResults(feedService)
+                        repository.reconcileStaleMatches(feedService)
                     }
                 }
                 if (!autoSyncedOneExpressSession && cfg.autoSyncOneExpress && !noLeaguesSelected) {

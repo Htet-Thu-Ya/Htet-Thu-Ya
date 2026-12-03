@@ -120,6 +120,35 @@ object MyanmarTimeUtil {
         return kickoffEpochMs in window.first..window.second
     }
 
+    fun isMatchInSlateDate(
+        match: SportMatch,
+        targetDateIso: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val clean = targetDateIso.trim()
+        if (clean.isBlank()) return true
+        if (match.matchDate.trim() == clean) return true
+        val kickoffMs = resolveMatchKickoffEpochMs(match, nowMs)
+        return kickoffMs > 0L && isWithin30HourWindow(kickoffMs, clean)
+    }
+
+    fun isMatchInAnySlateDate(
+        match: SportMatch,
+        targetDates: List<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (targetDates.isEmpty()) return true
+        val cleanMatchDate = match.matchDate.trim()
+        val kickoffMs = resolveMatchKickoffEpochMs(match, nowMs)
+        return targetDates.any { rawDate ->
+            val clean = rawDate.trim()
+            clean.isNotBlank() && (
+                cleanMatchDate == clean ||
+                    (kickoffMs > 0L && isWithin30HourWindow(kickoffMs, clean))
+                )
+        }
+    }
+
     fun formatFullCountdown(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
         if (epochMs <= 0L) return ""
         val diff = epochMs - nowMs

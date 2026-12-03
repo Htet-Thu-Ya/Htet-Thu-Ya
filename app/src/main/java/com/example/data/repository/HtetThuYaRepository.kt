@@ -2199,12 +2199,10 @@ class HtetThuYaRepository(
             val cleanKickoff = kickoffLabel.trim().ifBlank { "Tonight 21:00" }.take(40)
             val explicitDate = matchDate?.trim()?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
             val nowMs = MyanmarTimeUtil.nowMs()
-            val resolvedKickoffMs = if (status == "open") {
-                MyanmarTimeUtil.resolveMatchKickoffEpochMs(
-                    SportMatch(kickoffLabel = cleanKickoff, matchDate = explicitDate.orEmpty(), status = status),
-                    nowMs
-                )
-            } else 0L
+            val resolvedKickoffMs = MyanmarTimeUtil.resolveMatchKickoffEpochMs(
+                SportMatch(kickoffLabel = cleanKickoff, matchDate = explicitDate.orEmpty(), status = status),
+                nowMs
+            )
             val fields = mutableMapOf<String, Any>(
                 "league" to league.trim().take(60),
                 "homeTeam" to homeTeam.trim().take(60),
@@ -4237,12 +4235,13 @@ class HtetThuYaRepository(
                 return Result.success(0)
             }
             val cleanTargetDate = targetDateIso?.trim()?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
-            val feedResult = if (cleanTargetDate != null) {
-                feedService.fetchFixturesForDate(cleanTargetDate, allowedLeagues = allowedLeagues)
-            } else {
-                feedService.fetchFixturesForDays(dayOffsets, allowedLeagues = allowedLeagues)
-            }
-            val fixtures = feedResult.getOrElse { throw it }
+            val feedResult = feedService.fetchOneXBetFixtures(
+                allowedLeagues = allowedLeagues,
+                dayOffsets = dayOffsets,
+                targetDateIso = cleanTargetDate,
+                preferBaseFixtures = true
+            )
+            val fixtures = feedResult.getOrElse { throw it }.fixtures
             if (fixtures.isEmpty()) {
                 if (currentConfig != null && cleanTargetDate != null) {
                     persistBoardSyncActiveDate(adminUid, currentConfig, feedService.todayDateIso(), cleanTargetDate)
@@ -4405,14 +4404,16 @@ class HtetThuYaRepository(
                 feedService.fetchOneXBetFixtures(
                     allowedLeagues = allowedLeagues,
                     dayOffsets = dayOffsets,
-                    targetDateIso = cleanTargetDate
+                    targetDateIso = cleanTargetDate,
+                    preferBaseFixtures = false
                 ).getOrElse { throw it }.fixtures
             } else {
-                if (cleanTargetDate != null) {
-                    feedService.fetchFixturesForDate(cleanTargetDate, allowedLeagues = allowedLeagues)
-                } else {
-                    feedService.fetchFixturesForDays(dayOffsets, allowedLeagues = allowedLeagues)
-                }.getOrElse { throw it }
+                feedService.fetchOneXBetFixtures(
+                    allowedLeagues = allowedLeagues,
+                    dayOffsets = dayOffsets,
+                    targetDateIso = cleanTargetDate,
+                    preferBaseFixtures = true
+                ).getOrElse { throw it }.fixtures
             }
             if (fixtures.isEmpty()) {
                 if (currentConfig != null && cleanTargetDate != null) {
@@ -4599,6 +4600,12 @@ class HtetThuYaRepository(
                 .toObjects(SportMatch::class.java)
 
             val recentWindow = (-5..1).map { MyanmarTimeUtil.isoDateForOffset(it, nowMs) }
+            val unfinishedLeagues = existingMatches
+                .filter { it.status != "finished" }
+                .map { FootballFeedService.canonicalLeagueName(it.league) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val syncLeagues = (FootballFeedService.DEFAULT_LEAGUE_OPTIONS + unfinishedLeagues).distinct()
             val extraUnfinishedDates = existingMatches
                 .filter { it.status != "finished" && it.matchDate.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
                 .map { it.matchDate }
@@ -4606,7 +4613,10 @@ class HtetThuYaRepository(
                 .distinct()
                 .take(8)
 
-            val espnFixtures = feedService.fetchFixturesForDays(listOf(-3, -2, -1, 0, 1)).getOrDefault(emptyList())
+            val espnFixtures = feedService.fetchFixturesForDays(
+                dayOffsets = listOf(-3, -2, -1, 0, 1),
+                allowedLeagues = syncLeagues
+            ).getOrDefault(emptyList())
             val extraTsdbFixtures = if (extraUnfinishedDates.isNotEmpty()) {
                 feedService.fetchTheSportsDbDates(extraUnfinishedDates + listOf(
                     MyanmarTimeUtil.isoDateForOffset(-4, nowMs),
@@ -4627,66 +4637,101 @@ class HtetThuYaRepository(
                     byExternalId[fix.externalId] = fix
                 }
             }
-            val byNormalizedTeams = (espnFixtures + extraTsdbFixtures).associateBy {
-                "${FootballFeedService.normalizeTeam(it.homeTeam)}_${FootballFeedService.normalizeTeam(it.awayTeam)}_${extractTeamCategoryTag(it.homeTeam)}"
-            }
-            val oneXBetByNormalizedTeams = oneXBetLiveFixtures.associateBy {
-                "${FootballFeedService.normalizeTeam(it.homeTeam)}_${FootballFeedService.normalizeTeam(it.awayTeam)}_${extractTeamCategoryTag(it.homeTeam)}"
-            }
+
+            fun statusRank(s: String): Int = when (s) { "finished" -> 3; "closed" -> 2; else -> 1 }
 
             fun pickBestStatus(a: LiveFootballFixture?, b: LiveFootballFixture?): LiveFootballFixture? {
                 if (a == null) return b
                 if (b == null) return a
-                val ra = when (a.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                val rb = when (b.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                val ra = statusRank(a.status)
+                val rb = statusRank(b.status)
                 return if (rb > ra) b else a
+            }
+
+            fun isDateCompatible(m: SportMatch, fix: LiveFootballFixture): Boolean {
+                val mKick = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                if (mKick > 0L && fix.kickoffEpochMs > 0L) {
+                    return kotlin.math.abs(mKick - fix.kickoffEpochMs) <= 36L * 3_600_000L
+                }
+                val mDate = m.matchDate.trim()
+                val fDate = fix.matchDate.trim()
+                if (mDate.matches(Regex("""\d{4}-\d{2}-\d{2}""")) && fDate.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) {
+                    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                    val t1 = runCatching { fmt.parse(mDate)?.time }.getOrNull()
+                    val t2 = runCatching { fmt.parse(fDate)?.time }.getOrNull()
+                    if (t1 != null && t2 != null) {
+                        return kotlin.math.abs(t1 - t2) <= 2L * 86_400_000L
+                    }
+                }
+                return true
+            }
+
+            fun findBestFromPool(m: SportMatch, pool: List<LiveFootballFixture>): LiveFootballFixture? {
+                val extCandidate = m.externalId.takeIf { it.isNotBlank() }?.let { byExternalId[it] }
+                    ?.takeIf { isDateCompatible(m, it) }
+                val catTag = extractTeamCategoryTag(m.homeTeam)
+                val mKick = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                val teamCandidate = pool
+                    .filter { fix ->
+                        extractTeamCategoryTag(fix.homeTeam) == catTag &&
+                            FootballFeedService.fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
+                            FootballFeedService.fuzzyTeamMatches(fix.awayTeam, m.awayTeam) &&
+                            isDateCompatible(m, fix)
+                    }
+                    .maxWithOrNull(
+                        compareBy<LiveFootballFixture>(
+                            { statusRank(it.status) },
+                            { if (mKick > 0L && it.kickoffEpochMs > 0L) -kotlin.math.abs(mKick - it.kickoffEpochMs) else 0L }
+                        )
+                    )
+                return pickBestStatus(extCandidate, teamCandidate)
+            }
+
+            val matchedById = linkedMapOf<String, LiveFootballFixture>()
+            existingMatches.forEach { m ->
+                findBestFromPool(m, baseFixtures)?.let { matchedById[m.id] = it }
+            }
+
+            // Targeted search fallback ONLY for matches that have already started/are overdue — never waste budget on future hidden fixtures
+            val targetedCandidates = existingMatches
+                .filter { m ->
+                    if (m.status == "finished") return@filter false
+                    val alreadyMatched = matchedById[m.id]
+                    if (alreadyMatched?.status == "finished") return@filter false
+                    val resolvedMs = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
+                    val overdue = isMatchOverdueForFinish(m, nowMs)
+                    val activeLiveStuck = m.status == "closed" &&
+                        m.visibility != "hidden" &&
+                        (resolvedMs <= 0L || resolvedMs <= nowMs - 90L * 60_000L)
+                    overdue || activeLiveStuck
+                }
+                .sortedWith(
+                    compareByDescending<SportMatch> { it.visibility != "hidden" }
+                        .thenByDescending { it.status == "closed" }
+                        .thenByDescending { MyanmarTimeUtil.resolveMatchKickoffEpochMs(it, nowMs) }
+                )
+                .take(20)
+
+            targetedCandidates.forEach { m ->
+                val foundList = runCatching {
+                    feedService.searchTheSportsDbMatch(m.homeTeam, m.awayTeam, nowMs)
+                }.getOrDefault(emptyList())
+                val bestFound = foundList
+                    .filter { isDateCompatible(m, it) }
+                    .maxByOrNull { statusRank(it.status) }
+                if (bestFound != null) {
+                    matchedById[m.id] = pickBestStatus(matchedById[m.id], bestFound)!!
+                }
             }
 
             val fixtureUpdates = mutableListOf<Pair<String, LiveFootballFixture>>()
             val autoCloseIds = mutableListOf<Pair<String, Long>>()
-            var targetedSearches = 0
 
             existingMatches.forEach { m ->
-                val catTag = extractTeamCategoryTag(m.homeTeam)
-                val teamKey = "${FootballFeedService.normalizeTeam(m.homeTeam)}_${FootballFeedService.normalizeTeam(m.awayTeam)}_$catTag"
-                var matched = pickBestStatus(
-                    pickBestStatus(
-                        byExternalId[m.externalId],
-                        if (m.boardSource == "one_express") oneXBetByNormalizedTeams[teamKey] else null
-                    ),
-                    byNormalizedTeams[teamKey]
-                )
-                if (matched == null) {
-                    val fuzzyPool = baseFixtures.filter { fix ->
-                        extractTeamCategoryTag(fix.homeTeam) == catTag &&
-                            FootballFeedService.fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
-                            FootballFeedService.fuzzyTeamMatches(fix.awayTeam, m.awayTeam)
-                    }
-                    matched = fuzzyPool.maxByOrNull { fix ->
-                        when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    }
-                }
-                // Targeted search fallback for unfinished overdue matches (e.g. cup/lower-division/past date matches)
-                if ((matched == null || matched.status != "finished") &&
-                    m.status != "finished" &&
-                    targetedSearches < 12 &&
-                    (isMatchOverdueForFinish(m, nowMs) || m.status == "closed")
-                ) {
-                    targetedSearches++
-                    val foundList = runCatching {
-                        feedService.searchTheSportsDbMatch(m.homeTeam, m.awayTeam, nowMs)
-                    }.getOrDefault(emptyList())
-                    val bestFound = foundList.maxByOrNull { fix ->
-                        when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    }
-                    if (bestFound != null) {
-                        matched = pickBestStatus(matched, bestFound)
-                    }
-                }
-
+                val matched = matchedById[m.id]
                 if (matched != null) {
-                    val existingRank = when (m.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    val newRank = when (matched.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
+                    val existingRank = statusRank(m.status)
+                    val newRank = statusRank(matched.status)
                     if (newRank < existingRank) {
                         return@forEach
                     }
@@ -5638,8 +5683,14 @@ class HtetThuYaRepository(
             val staleMatches = existingMatches.filter { m ->
                 if (m.status == "finished") return@filter false
                 val kickoffMs = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
-                kickoffMs in 1L..(nowMs - 120L * 60_000L)
-            }
+                val overdueByKickoff = kickoffMs in 1L..(nowMs - 105L * 60_000L)
+                val overdueByDate = isMatchOverdueForFinish(m, nowMs)
+                val stuckLive = m.status == "closed" && m.visibility != "hidden" && kickoffMs <= 0L
+                overdueByKickoff || overdueByDate || stuckLive
+            }.sortedWith(
+                compareByDescending<SportMatch> { it.visibility != "hidden" }
+                    .thenByDescending { MyanmarTimeUtil.resolveMatchKickoffEpochMs(it, nowMs) }
+            )
             if (staleMatches.isEmpty()) return Result.success(0)
             val resolved = feedService.reconcileStaleMatches(staleMatches)
             if (resolved.isEmpty()) return Result.success(0)
@@ -5647,23 +5698,32 @@ class HtetThuYaRepository(
             val updates = mutableListOf<Pair<String, LiveFootballFixture>>()
             staleMatches.forEach { m ->
                 val catTag = extractTeamCategoryTag(m.homeTeam)
+                val mKick = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
                 val matched = resolved
                     .filter { fix ->
-                        (m.externalId.isNotBlank() && fix.externalId == m.externalId) ||
+                        val teamOk = (m.externalId.isNotBlank() && fix.externalId == m.externalId) ||
                             (extractTeamCategoryTag(fix.homeTeam) == catTag &&
                                 FootballFeedService.fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
                                 FootballFeedService.fuzzyTeamMatches(fix.awayTeam, m.awayTeam))
+                        if (!teamOk) return@filter false
+                        if (mKick > 0L && fix.kickoffEpochMs > 0L) {
+                            kotlin.math.abs(mKick - fix.kickoffEpochMs) <= 36L * 3_600_000L
+                        } else true
                     }
-                    .maxByOrNull { fix ->
-                        when (fix.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
-                    } ?: return@forEach
+                    .maxWithOrNull(
+                        compareBy<LiveFootballFixture>(
+                            { when (it.status) { "finished" -> 3; "closed" -> 2; else -> 1 } },
+                            { if (mKick > 0L && it.kickoffEpochMs > 0L) -kotlin.math.abs(mKick - it.kickoffEpochMs) else 0L }
+                        )
+                    ) ?: return@forEach
                 val existingRank = when (m.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
                 val newRank = when (matched.status) { "finished" -> 3; "closed" -> 2; else -> 1 }
                 if (newRank < existingRank) return@forEach
                 val changed = m.homeScore != matched.homeScore ||
                     m.awayScore != matched.awayScore ||
                     m.status != matched.status ||
-                    m.liveClock != matched.liveClock
+                    m.liveClock != matched.liveClock ||
+                    (matched.kickoffLabel.isNotBlank() && m.kickoffLabel != matched.kickoffLabel)
                 if (changed) {
                     updates.add(m.id to matched)
                 }
@@ -5673,17 +5733,21 @@ class HtetThuYaRepository(
             updates.chunked(200).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { (docId, fix) ->
-                    batch.update(
-                        db.collection("matches").document(docId),
-                        mapOf(
-                            "status" to fix.status,
-                            "homeScore" to fix.homeScore.coerceIn(0L, 99L),
-                            "awayScore" to fix.awayScore.coerceIn(0L, 99L),
-                            "liveClock" to fix.liveClock.take(24),
-                            "autoUpdatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val fields = mutableMapOf<String, Any>(
+                        "status" to fix.status,
+                        "homeScore" to fix.homeScore.coerceIn(0L, 99L),
+                        "awayScore" to fix.awayScore.coerceIn(0L, 99L),
+                        "liveClock" to fix.liveClock.take(24),
+                        "autoUpdatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (fix.kickoffLabel.isNotBlank()) {
+                        fields["kickoffLabel"] = fix.kickoffLabel.take(40)
+                    }
+                    if (fix.kickoffEpochMs > 0L) {
+                        fields["kickoffEpochMs"] = fix.kickoffEpochMs
+                    }
+                    batch.update(db.collection("matches").document(docId), fields)
                 }
                 batch.commit().await()
             }

@@ -1673,4 +1673,82 @@ class AutoSettleAndPauseTest {
         assertEquals(1_600L, (parlayPushRes as AutoSettleDecision.Win).grossPayoutKs)
         assertTrue(parlayPushRes.isNetPayout)
     }
+
+    @Test
+    fun myanmarPostMidnightSlateDate_includesNextDay00To06MmtAndExcludesLaterMatches() {
+        val mtu = com.example.data.util.MyanmarTimeUtil
+        val window = mtu.yangonDay30HourWindow("2026-12-03")!!
+
+        val earlyDec3 = SportMatch(
+            id = "dec3_early",
+            homeTeam = "Newcastle",
+            awayTeam = "Man Utd",
+            kickoffLabel = "03 Dec 02:45 AM",
+            matchDate = "2026-12-03",
+            kickoffEpochMs = window.first + 2L * 3_600_000L + 45L * 60_000L
+        )
+        val postMidnightDec4 = SportMatch(
+            id = "dec4_0245",
+            homeTeam = "Arsenal",
+            awayTeam = "Chelsea",
+            kickoffLabel = "04 Dec 02:45 AM",
+            matchDate = "2026-12-04",
+            kickoffEpochMs = window.first + 26L * 3_600_000L + 45L * 60_000L
+        )
+        val postMidnightNoEpoch = SportMatch(
+            id = "dec4_label_only",
+            homeTeam = "Liverpool",
+            awayTeam = "Everton",
+            kickoffLabel = "04 Dec 01:30 AM",
+            matchDate = "2026-12-04",
+            kickoffEpochMs = 0L
+        )
+        val dec4Morning0700 = SportMatch(
+            id = "dec4_0700",
+            homeTeam = "Boca",
+            awayTeam = "River",
+            kickoffLabel = "04 Dec 07:00 AM",
+            matchDate = "2026-12-04",
+            kickoffEpochMs = window.first + 31L * 3_600_000L
+        )
+        val dec5Match = SportMatch(
+            id = "dec5",
+            homeTeam = "Cottbus",
+            awayTeam = "Osnabruck",
+            kickoffLabel = "05 Dec 06:00 PM",
+            matchDate = "2026-12-05",
+            kickoffEpochMs = window.first + 66L * 3_600_000L
+        )
+
+        assertTrue(mtu.isMatchInSlateDate(earlyDec3, "2026-12-03"))
+        assertTrue(mtu.isMatchInSlateDate(postMidnightDec4, "2026-12-03"))
+        assertTrue(mtu.isMatchInSlateDate(postMidnightNoEpoch, "2026-12-03", nowMs = window.first))
+        assertFalse(mtu.isMatchInSlateDate(dec4Morning0700, "2026-12-03"))
+        assertFalse(mtu.isMatchInSlateDate(dec5Match, "2026-12-03"))
+        assertTrue(mtu.isMatchInAnySlateDate(postMidnightDec4, listOf("2026-12-03", "2026-12-05")))
+    }
+
+    @Test
+    fun footballFeedTeamAliases_matchCommonAbbreviationsAndAvoidFalsePositives() {
+        val ffs = com.example.data.network.FootballFeedService
+        assertTrue(ffs.fuzzyTeamMatches("Man Utd", "Manchester United"))
+        assertTrue(ffs.fuzzyTeamMatches("Newcastle", "Newcastle United"))
+        assertTrue(ffs.fuzzyTeamMatches("Man City", "Manchester City"))
+        assertTrue(ffs.fuzzyTeamMatches("Spurs", "Tottenham Hotspur"))
+        assertTrue(ffs.fuzzyTeamMatches("Wolves", "Wolverhampton Wanderers"))
+        assertTrue(ffs.fuzzyTeamMatches("PSG", "Paris Saint-Germain"))
+        assertTrue(ffs.fuzzyTeamMatches("Atlético Madrid", "Atletico Madrid"))
+        assertEquals("Manchester United", ffs.canonicalSearchTeamName("Man Utd"))
+
+        assertFalse(ffs.fuzzyTeamMatches("Man Utd", "Man City"))
+        assertFalse(ffs.fuzzyTeamMatches("Man Utd", "Leeds United"))
+        assertFalse(ffs.fuzzyTeamMatches("AC Milan", "Inter Milan"))
+        assertFalse(ffs.fuzzyTeamMatches("Newcastle United", "Manchester United"))
+
+        val cleaned = KyayFormatter.formatHandicap(
+            SportMatch(homeTeam = "Cottbus", awayTeam = "Osnabruck", handicapLine = "Home --95")
+        )
+        assertTrue(cleaned.homeBadge.contains("-95"))
+        assertFalse(cleaned.homeBadge.contains("--95"))
+    }
 }

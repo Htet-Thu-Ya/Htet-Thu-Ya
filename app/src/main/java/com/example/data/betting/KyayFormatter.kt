@@ -110,8 +110,7 @@ object KyayFormatter {
             .replace("(", "")
             .replace(")", "")
             .trim()
-            .removePrefix("-")
-            .removePrefix("+")
+            .trimStart('-', '+')
             .trim()
             .ifBlank { "0.5" }
         val cleanSpec = when {

@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,6 +85,21 @@ class FootballFeedService(
         "arg.1" to "Argentine Division 1"
     )
 
+    private val extraEspnCupAndUefaLeagues = listOf(
+        "uefa.champions" to "UEFA Champions League",
+        "uefa.europa" to "UEFA Europa League",
+        "uefa.europa.conf" to "UEFA Conference League",
+        "eng.fa" to "England FA Cup",
+        "eng.league_cup" to "England EFL Cup",
+        "esp.copa_del_rey" to "Spain Copa del Rey",
+        "ita.coppa_italia" to "Italy Coppa Italia",
+        "ger.dfb_pokal" to "Germany DFB Pokal",
+        "fra.coupe_de_france" to "France Coupe de France",
+        "afc.champions" to "AFC Champions League"
+    )
+
+    private val allEspnLeagues = espnLeagues + extraEspnCupAndUefaLeagues
+
     fun todayDateIso(): String = MyanmarTimeUtil.todayIsoDate()
 
     private fun statusRank(status: String): Int = when (status) {
@@ -115,7 +131,7 @@ class FootballFeedService(
                 .map { it.lowercase(Locale.US) }
                 .toSet()
             val effectiveFeedSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
-            val targetLeagues = espnLeagues.filter { (_, name) ->
+            val targetLeagues = allEspnLeagues.filter { (_, name) ->
                 matchesAllowedLeague(name, effectiveFeedSet)
             }
             val allFixtures = linkedMapOf<String, LiveFootballFixture>()
@@ -206,7 +222,7 @@ class FootballFeedService(
                 .map { it.lowercase(Locale.US) }
                 .toSet()
             val effectiveFeedSet = if (allowedSet.isEmpty()) DEFAULT_LEAGUE_LOWER_SET else allowedSet
-            val targetLeagues = espnLeagues.filter { (_, name) ->
+            val targetLeagues = allEspnLeagues.filter { (_, name) ->
                 matchesAllowedLeague(name, effectiveFeedSet)
             }
 
@@ -259,7 +275,8 @@ class FootballFeedService(
         liveUrl: String = DEFAULT_ONE_X_BET_LIVE_URL,
         allowedLeagues: List<String> = emptyList(),
         dayOffsets: List<Int> = listOf(0, 1),
-        targetDateIso: String? = null
+        targetDateIso: String? = null,
+        preferBaseFixtures: Boolean = false
     ): Result<OneXBetSyncResult> = withContext(Dispatchers.IO) {
         val normalizedUrl = normalizeOneXBetLiveUrl(liveUrl)
         val origin = extractOrigin(normalizedUrl)
@@ -354,21 +371,40 @@ class FootballFeedService(
             val a = normalizeTeam(fix.awayTeam)
             return "${h}__${a}__${fix.matchDate}"
         }
-        baseFixtures.forEach { fix ->
-            combinedByKey[dedupeKey(fix)] = fix
-        }
-        directFiltered.forEach { fix ->
-            val key = dedupeKey(fix)
-            val fuzzyDup = combinedByKey.entries.firstOrNull { (_, existing) ->
-                existing.matchDate == fix.matchDate &&
-                    fuzzyTeamMatches(existing.homeTeam, fix.homeTeam) &&
-                    fuzzyTeamMatches(existing.awayTeam, fix.awayTeam)
-            }?.key
-            if (fuzzyDup != null && fuzzyDup != key) {
-                combinedByKey.remove(fuzzyDup)
+        if (preferBaseFixtures) {
+            directFiltered.forEach { fix ->
+                combinedByKey[dedupeKey(fix)] = fix
             }
-            // Prefer direct 1xBet live/line odds over ESPN/TSDB fallback when both exist
-            combinedByKey[key] = fix
+            baseFixtures.forEach { fix ->
+                val key = dedupeKey(fix)
+                val fuzzyDup = combinedByKey.entries.firstOrNull { (_, existing) ->
+                    existing.matchDate == fix.matchDate &&
+                        fuzzyTeamMatches(existing.homeTeam, fix.homeTeam) &&
+                        fuzzyTeamMatches(existing.awayTeam, fix.awayTeam)
+                }?.key
+                if (fuzzyDup != null && fuzzyDup != key) {
+                    combinedByKey.remove(fuzzyDup)
+                }
+                // Preserve ESPN/TSDB odds & lines for 555 Mix / Standard while keeping extra 1xBet matches
+                combinedByKey[key] = fix
+            }
+        } else {
+            baseFixtures.forEach { fix ->
+                combinedByKey[dedupeKey(fix)] = fix
+            }
+            directFiltered.forEach { fix ->
+                val key = dedupeKey(fix)
+                val fuzzyDup = combinedByKey.entries.firstOrNull { (_, existing) ->
+                    existing.matchDate == fix.matchDate &&
+                        fuzzyTeamMatches(existing.homeTeam, fix.homeTeam) &&
+                        fuzzyTeamMatches(existing.awayTeam, fix.awayTeam)
+                }?.key
+                if (fuzzyDup != null && fuzzyDup != key) {
+                    combinedByKey.remove(fuzzyDup)
+                }
+                // Prefer direct 1xBet live/line odds over ESPN/TSDB fallback when both exist
+                combinedByKey[key] = fix
+            }
         }
 
         Result.success(
@@ -514,11 +550,12 @@ class FootballFeedService(
         espnDate: String,
         nowMs: Long
     ): List<LiveFootballFixture> {
-        val url = "https://site.api.espn.com/apis/site/v2/sports/soccer/$slug/scoreboard?dates=$espnDate&limit=50"
-        val body = httpGet(url) ?: return emptyList()
-        val root = JSONObject(body)
-        val events = root.optJSONArray("events") ?: return emptyList()
-        val list = mutableListOf<LiveFootballFixture>()
+        return try {
+            val url = "https://site.api.espn.com/apis/site/v2/sports/soccer/$slug/scoreboard?dates=$espnDate&limit=50"
+            val body = httpGet(url) ?: return emptyList()
+            val root = JSONObject(body)
+            val events = root.optJSONArray("events") ?: return emptyList()
+            val list = mutableListOf<LiveFootballFixture>()
 
         for (i in 0 until events.length()) {
             val ev = events.optJSONObject(i) ?: continue
@@ -707,7 +744,11 @@ class FootballFeedService(
                 )
             )
         }
-        return list
+            list
+        } catch (e: Exception) {
+            Log.d(TAG, "ESPN $slug ($espnDate) skipped: ${e.message}")
+            emptyList()
+        }
     }
 
     private fun fetchTheSportsDbDay(isoDate: String, nowMs: Long): List<LiveFootballFixture> {
@@ -736,8 +777,12 @@ class FootballFeedService(
         val cleanHome = homeTeam.trim()
         val cleanAway = awayTeam.trim()
         if (cleanHome.isBlank() || cleanAway.isBlank()) return@withContext emptyList()
+        val searchHome = canonicalSearchTeamName(cleanHome)
+        val searchAway = canonicalSearchTeamName(cleanAway)
         val merged = linkedMapOf<String, LiveFootballFixture>()
         val queries = listOf(
+            "${searchHome}_vs_${searchAway}",
+            "$searchHome vs $searchAway",
             "${cleanHome}_vs_${cleanAway}",
             "$cleanHome vs $cleanAway"
         ).distinct()
@@ -763,21 +808,34 @@ class FootballFeedService(
     ): List<LiveFootballFixture> = withContext(Dispatchers.IO) {
         if (staleMatches.isEmpty()) return@withContext emptyList()
         val nowMs = MyanmarTimeUtil.nowMs()
-        val candidateDates = staleMatches
+        val ygnFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = MyanmarTimeUtil.YANGON_TZ
+        }
+        val rawCandidateDates = staleMatches
+            .sortedByDescending { MyanmarTimeUtil.resolveMatchKickoffEpochMs(it, nowMs) }
             .mapNotNull { m ->
                 m.matchDate.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
                     ?: m.kickoffEpochMs.takeIf { it > 0L }?.let { MyanmarTimeUtil.formatMatchDateIso(it) }
             }
             .distinct()
             .take(5)
+        // Include previous UTC/EST day for post-midnight MMT matches (e.g. 03 Dec 02:45 AM MMT == 02 Dec UTC/EST)
+        val candidateDates = linkedSetOf<String>().apply {
+            rawCandidateDates.forEach { iso ->
+                add(iso)
+                runCatching { ygnFmt.parse(iso)?.time }.getOrNull()?.let { ms ->
+                    add(MyanmarTimeUtil.formatMatchDateIso(ms - 86_400_000L))
+                }
+            }
+        }.toList().take(8)
         val merged = linkedMapOf<String, LiveFootballFixture>()
 
         // 1. Check TSDB day feeds for stale match dates
         if (candidateDates.isNotEmpty()) {
             fetchTheSportsDbDates(candidateDates).forEach { mergeFixture(merged, it) }
         }
-        // 2. Check ESPN scoreboard for stale match dates & matching leagues
-        val staleLeagues = espnLeagues.filter { (_, name) ->
+        // 2. Check ESPN scoreboard for stale match dates & matching leagues (including UEFA/Cups)
+        val staleLeagues = allEspnLeagues.filter { (_, name) ->
             staleMatches.any { m -> canonicalLeagueName(m.league).equals(name, ignoreCase = true) }
         }.ifEmpty { espnLeagues.take(15) }
         if (candidateDates.isNotEmpty() && staleLeagues.isNotEmpty()) {
@@ -792,17 +850,20 @@ class FootballFeedService(
         // 3. Check 1xBet live feed
         fetchOneXBetLiveUpdates(oneXBetLiveUrl).forEach { mergeFixture(merged, it) }
 
-        // 4. Direct TSDB searchevents fallback for any still-unmatched stale match (up to 6 per cycle)
-        staleMatches.take(6).forEach { m ->
-            val alreadyFinished = merged.values.any { fix ->
-                fix.status == "finished" &&
-                    fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
-                    fuzzyTeamMatches(fix.awayTeam, m.awayTeam)
+        // 4. Direct TSDB searchevents fallback for any still-unmatched stale match (newest first, up to 15 per cycle)
+        staleMatches
+            .sortedByDescending { MyanmarTimeUtil.resolveMatchKickoffEpochMs(it, nowMs) }
+            .take(15)
+            .forEach { m ->
+                val alreadyFinished = merged.values.any { fix ->
+                    fix.status == "finished" &&
+                        fuzzyTeamMatches(fix.homeTeam, m.homeTeam) &&
+                        fuzzyTeamMatches(fix.awayTeam, m.awayTeam)
+                }
+                if (!alreadyFinished) {
+                    searchTheSportsDbMatch(m.homeTeam, m.awayTeam, nowMs).forEach { mergeFixture(merged, it) }
+                }
             }
-            if (!alreadyFinished) {
-                searchTheSportsDbMatch(m.homeTeam, m.awayTeam, nowMs).forEach { mergeFixture(merged, it) }
-            }
-        }
         merged.values.toList()
     }
 
@@ -1517,7 +1578,31 @@ class FootballFeedService(
             "paraguay. primera division" to "Primera Division de Paraguay",
             "brazil. serie b" to "Brazil Serie B",
             "argentina. primera division" to "Argentine Division 1",
-            "argentina. liga profesional" to "Argentine Division 1"
+            "argentina. liga profesional" to "Argentine Division 1",
+            "uefa champions league" to "UEFA Champions League",
+            "champions league" to "UEFA Champions League",
+            "uefa. champions league" to "UEFA Champions League",
+            "uefa europa league" to "UEFA Europa League",
+            "europa league" to "UEFA Europa League",
+            "uefa. europa league" to "UEFA Europa League",
+            "uefa conference league" to "UEFA Conference League",
+            "uefa europa conference league" to "UEFA Conference League",
+            "europa conference league" to "UEFA Conference League",
+            "england fa cup" to "England FA Cup",
+            "fa cup" to "England FA Cup",
+            "england efl cup" to "England EFL Cup",
+            "efl cup" to "England EFL Cup",
+            "carabao cup" to "England EFL Cup",
+            "spain copa del rey" to "Spain Copa del Rey",
+            "copa del rey" to "Spain Copa del Rey",
+            "italy coppa italia" to "Italy Coppa Italia",
+            "coppa italia" to "Italy Coppa Italia",
+            "germany dfb pokal" to "Germany DFB Pokal",
+            "dfb pokal" to "Germany DFB Pokal",
+            "france coupe de france" to "France Coupe de France",
+            "coupe de france" to "France Coupe de France",
+            "afc champions league" to "AFC Champions League",
+            "afc champions league elite" to "AFC Champions League"
         )
 
         fun canonicalLeagueName(raw: String): String {
@@ -1771,17 +1856,190 @@ class FootballFeedService(
             )
         }
 
+        private val TEAM_ALIAS_MAP = mapOf(
+            "man utd" to "manchester united",
+            "man united" to "manchester united",
+            "manchester utd" to "manchester united",
+            "manchester united" to "manchester united",
+            "man city" to "manchester city",
+            "manchester city" to "manchester city",
+            "newcastle" to "newcastle united",
+            "newcastle utd" to "newcastle united",
+            "newcastle united" to "newcastle united",
+            "nottm forest" to "nottingham forest",
+            "nott m forest" to "nottingham forest",
+            "nottingham" to "nottingham forest",
+            "nottingham forest" to "nottingham forest",
+            "spurs" to "tottenham hotspur",
+            "tottenham" to "tottenham hotspur",
+            "tottenham hotspur" to "tottenham hotspur",
+            "wolves" to "wolverhampton wanderers",
+            "wolverhampton" to "wolverhampton wanderers",
+            "wolverhampton wanderers" to "wolverhampton wanderers",
+            "west ham" to "west ham united",
+            "west ham utd" to "west ham united",
+            "west ham united" to "west ham united",
+            "west brom" to "west bromwich albion",
+            "wba" to "west bromwich albion",
+            "west bromwich" to "west bromwich albion",
+            "west bromwich albion" to "west bromwich albion",
+            "sheffield utd" to "sheffield united",
+            "sheff utd" to "sheffield united",
+            "sheffield united" to "sheffield united",
+            "sheffield wed" to "sheffield wednesday",
+            "sheff wed" to "sheffield wednesday",
+            "sheffield wednesday" to "sheffield wednesday",
+            "leeds" to "leeds united",
+            "leeds utd" to "leeds united",
+            "leeds united" to "leeds united",
+            "leicester" to "leicester city",
+            "leicester city" to "leicester city",
+            "brighton" to "brighton and hove albion",
+            "brighton hove albion" to "brighton and hove albion",
+            "brighton and hove albion" to "brighton and hove albion",
+            "crystal palace" to "crystal palace",
+            "c palace" to "crystal palace",
+            "aston villa" to "aston villa",
+            "a villa" to "aston villa",
+            "ipswich" to "ipswich town",
+            "ipswich town" to "ipswich town",
+            "luton" to "luton town",
+            "luton town" to "luton town",
+            "norwich" to "norwich city",
+            "norwich city" to "norwich city",
+            "coventry" to "coventry city",
+            "coventry city" to "coventry city",
+            "cardiff" to "cardiff city",
+            "cardiff city" to "cardiff city",
+            "swansea" to "swansea city",
+            "swansea city" to "swansea city",
+            "stoke" to "stoke city",
+            "stoke city" to "stoke city",
+            "hull" to "hull city",
+            "hull city" to "hull city",
+            "birmingham" to "birmingham city",
+            "birmingham city" to "birmingham city",
+            "qpr" to "queens park rangers",
+            "queens park rangers" to "queens park rangers",
+            "psg" to "paris saint germain",
+            "paris sg" to "paris saint germain",
+            "paris saint germain" to "paris saint germain",
+            "st etienne" to "saint etienne",
+            "saint etienne" to "saint etienne",
+            "as saint etienne" to "saint etienne",
+            "marseille" to "olympique marseille",
+            "olympique marseille" to "olympique marseille",
+            "olympique de marseille" to "olympique marseille",
+            "lyon" to "olympique lyonnais",
+            "olympique lyon" to "olympique lyonnais",
+            "olympique lyonnais" to "olympique lyonnais",
+            "inter" to "inter milan",
+            "inter milan" to "inter milan",
+            "internazionale" to "inter milan",
+            "fc internazionale milano" to "inter milan",
+            "ac milan" to "ac milan",
+            "milan" to "ac milan",
+            "juve" to "juventus",
+            "bayern" to "bayern munich",
+            "bayern munich" to "bayern munich",
+            "bayern munchen" to "bayern munich",
+            "fc bayern munchen" to "bayern munich",
+            "dortmund" to "borussia dortmund",
+            "borussia dortmund" to "borussia dortmund",
+            "bvb" to "borussia dortmund",
+            "gladbach" to "borussia monchengladbach",
+            "m gladbach" to "borussia monchengladbach",
+            "borussia m gladbach" to "borussia monchengladbach",
+            "borussia monchengladbach" to "borussia monchengladbach",
+            "leverkusen" to "bayer leverkusen",
+            "bayer leverkusen" to "bayer leverkusen",
+            "bayer 04 leverkusen" to "bayer leverkusen",
+            "leipzig" to "rb leipzig",
+            "rb leipzig" to "rb leipzig",
+            "frankfurt" to "eintracht frankfurt",
+            "eintracht frankfurt" to "eintracht frankfurt",
+            "bielefeld" to "arminia bielefeld",
+            "arminia bielefeld" to "arminia bielefeld",
+            "cottbus" to "energie cottbus",
+            "energie cottbus" to "energie cottbus",
+            "d dresden" to "dynamo dresden",
+            "dynamo dresden" to "dynamo dresden",
+            "atletico" to "atletico madrid",
+            "atl madrid" to "atletico madrid",
+            "atletico madrid" to "atletico madrid",
+            "atletico de madrid" to "atletico madrid",
+            "ath bilbao" to "athletic bilbao",
+            "athletic club" to "athletic bilbao",
+            "athletic bilbao" to "athletic bilbao",
+            "real sociedad" to "real sociedad",
+            "sociedad" to "real sociedad",
+            "betis" to "real betis",
+            "real betis" to "real betis",
+            "barca" to "barcelona",
+            "fc barcelona" to "barcelona",
+            "sporting" to "sporting cp",
+            "sporting cp" to "sporting cp",
+            "sporting lisbon" to "sporting cp",
+            "porto" to "fc porto",
+            "fc porto" to "fc porto",
+            "benfica" to "sl benfica",
+            "sl benfica" to "sl benfica",
+            "psv" to "psv eindhoven",
+            "psv eindhoven" to "psv eindhoven",
+            "az" to "az alkmaar",
+            "az alkmaar" to "az alkmaar"
+        )
+
+        private val TEAM_STOP_WORDS = setOf(
+            "fc", "cf", "sc", "ac", "afc", "ssc", "fk", "sk", "bk", "if", "cd", "ud", "rcd",
+            "sv", "tsv", "vfb", "vfl", "fsv", "bsc", "tsc", "sg", "as", "estac", "sl",
+            "united", "utd", "city", "town", "rovers", "wanderers", "albion", "athletic",
+            "club", "real", "sporting", "olympique", "borussia", "eintracht", "bayer",
+            "dynamo", "royal", "de", "and", "the"
+        )
+
+        private fun cleanTeamWords(name: String): String {
+            val folded = Normalizer.normalize(name, Normalizer.Form.NFD)
+                .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+                .lowercase(Locale.US)
+                .replace("ø", "o")
+                .replace("ß", "ss")
+                .replace("æ", "ae")
+                .replace("œ", "oe")
+                .replace("ı", "i")
+                .replace("'", "")
+                .replace(Regex("[^a-z0-9]+"), " ")
+                .trim()
+            if (folded.isBlank()) return ""
+            TEAM_ALIAS_MAP[folded]?.let { return it }
+            val stripped = folded.split(" ")
+                .filter { it.isNotBlank() && it !in setOf("fc", "cf", "sc", "afc", "ssc", "fk", "sk", "sv", "sg") }
+                .joinToString(" ")
+            return TEAM_ALIAS_MAP[stripped] ?: folded
+        }
+
+        fun canonicalSearchTeamName(name: String): String {
+            val cleaned = cleanTeamWords(name)
+            return if (cleaned.isNotBlank()) {
+                cleaned.split(" ").joinToString(" ") { w ->
+                    w.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString() }
+                }
+            } else {
+                name.trim()
+            }
+        }
+
         fun normalizeTeam(name: String): String {
-            return name.lowercase(Locale.US)
+            val canonical = cleanTeamWords(name)
+            if (canonical.isBlank()) return ""
+            return canonical
                 .replace(Regex("[^a-z0-9]"), "")
                 .removeSuffix("fc")
                 .removeSuffix("ac")
                 .removeSuffix("sc")
                 .removeSuffix("cf")
                 .removePrefix("fc")
-                .removePrefix("ac")
                 .removePrefix("estac")
-                .removePrefix("as")
         }
 
         fun normalizeLiveClockText(raw: String): String {
@@ -1793,16 +2051,34 @@ class FootballFeedService(
         }
 
         fun fuzzyTeamMatches(a: String, b: String): Boolean {
-            val normA = normalizeTeam(a)
-            val normB = normalizeTeam(b)
+            val canonA = cleanTeamWords(a)
+            val canonB = cleanTeamWords(b)
+            if (canonA.isBlank() || canonB.isBlank()) return false
+            if (canonA == canonB) return true
+            val normA = normalizeTeam(canonA)
+            val normB = normalizeTeam(canonB)
             if (normA.isBlank() || normB.isBlank()) return false
             if (normA == normB) return true
-            if (normA.length >= 4 && normB.length >= 4 && (normA.contains(normB) || normB.contains(normA))) {
+
+            // Keep Milan clubs and Manchester clubs strictly distinct even under containment checks
+            if ((canonA == "ac milan" && canonB == "inter milan") ||
+                (canonA == "inter milan" && canonB == "ac milan") ||
+                (canonA.contains("manchester united") && canonB.contains("manchester city")) ||
+                (canonA.contains("manchester city") && canonB.contains("manchester united"))
+            ) {
+                return false
+            }
+
+            if (normA.length >= 5 && normB.length >= 5 && (normA.contains(normB) || normB.contains(normA))) {
                 return true
             }
-            val tokensA = a.lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 4 }.toSet()
-            val tokensB = b.lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 4 }.toSet()
-            return tokensA.isNotEmpty() && tokensA.intersect(tokensB).isNotEmpty()
+            val tokensA = canonA.split(" ").filter { it.length >= 4 && it !in TEAM_STOP_WORDS }.toSet()
+            val tokensB = canonB.split(" ").filter { it.length >= 4 && it !in TEAM_STOP_WORDS }.toSet()
+            if (tokensA.isEmpty() || tokensB.isEmpty()) return false
+            val common = tokensA.intersect(tokensB)
+            if (common.isEmpty()) return false
+            val minSize = minOf(tokensA.size, tokensB.size)
+            return common.size >= minSize
         }
     }
 }

@@ -2418,7 +2418,7 @@ private fun AdminBoardTab(
     }
     val standardLeagueCounts = remember(standardMatches, adminDateFilter) {
         standardMatches
-            .filter { adminDateFilter.isBlank() || it.matchDate == adminDateFilter }
+            .filter { adminDateFilter.isBlank() || MyanmarTimeUtil.isMatchInSlateDate(it, adminDateFilter) }
             .groupingBy { FootballFeedService.canonicalLeagueName(it.league) }
             .eachCount()
     }
@@ -2429,7 +2429,7 @@ private fun AdminBoardTab(
             val leagueOk = q.isNotBlank() ||
                 localFilterLower == null ||
                 (localFilterLower.isNotEmpty() && FootballFeedService.matchesAllowedLeague(m.league, localFilterLower))
-            val dateOk = adminDateFilter.isBlank() || m.matchDate == adminDateFilter
+            val dateOk = adminDateFilter.isBlank() || MyanmarTimeUtil.isMatchInSlateDate(m, adminDateFilter)
             val qOk = q.isBlank() || FootballFeedService.matchesSearchQuery(m.league, m.homeTeam, m.awayTeam, q)
             leagueOk && dateOk && qOk
         }
@@ -2904,7 +2904,7 @@ private fun AdminBoardTab(
                                 adminExpandedLeagues[picked] = true
                                 if (adminDateFilter.isNotBlank()) {
                                     val hasOnDate = standardMatches.any {
-                                        it.matchDate == adminDateFilter &&
+                                        MyanmarTimeUtil.isMatchInSlateDate(it, adminDateFilter) &&
                                             FootballFeedService.canonicalLeagueName(it.league)
                                                 .equals(picked, ignoreCase = true)
                                     }

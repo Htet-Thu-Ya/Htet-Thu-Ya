@@ -247,11 +247,7 @@ fun ExpressOddsOrderScreen(
                     (st == MatchBetWindowState.OPEN || st == MatchBetWindowState.CUTOFF_CLOSED)
                 if (!boardOk) return@filter false
                 if (adminActiveDates.isEmpty()) true
-                else {
-                    val kickoff = MyanmarTimeUtil.resolveMatchKickoffEpochMs(m, nowMs)
-                    m.matchDate in adminActiveDates ||
-                        adminActiveDates.any { d -> MyanmarTimeUtil.isWithin30HourWindow(kickoff, d) }
-                }
+                else MyanmarTimeUtil.isMatchInAnySlateDate(m, adminActiveDates, nowMs)
             }
             else -> emptyList()
         }
@@ -1034,7 +1030,7 @@ fun AdminExpressBoardTab(
     }
     val adminLeagueCounts = remember(boardMatches, adminDateFilter) {
         boardMatches
-            .filter { adminDateFilter.isBlank() || it.matchDate == adminDateFilter }
+            .filter { adminDateFilter.isBlank() || MyanmarTimeUtil.isMatchInSlateDate(it, adminDateFilter) }
             .groupingBy { FootballFeedService.canonicalLeagueName(it.league) }
             .eachCount()
     }
@@ -1045,7 +1041,7 @@ fun AdminExpressBoardTab(
             val leagueOk = q.isNotBlank() ||
                 localFilterLower == null ||
                 (localFilterLower.isNotEmpty() && FootballFeedService.matchesAllowedLeague(m.league, localFilterLower))
-            val dateOk = adminDateFilter.isBlank() || m.matchDate == adminDateFilter
+            val dateOk = adminDateFilter.isBlank() || MyanmarTimeUtil.isMatchInSlateDate(m, adminDateFilter)
             val qOk = q.isBlank() || FootballFeedService.matchesSearchQuery(m.league, m.homeTeam, m.awayTeam, q)
             leagueOk && dateOk && qOk
         }
@@ -1552,7 +1548,7 @@ fun AdminExpressBoardTab(
                                 adminExpandedLeagues[picked] = true
                                 if (adminDateFilter.isNotBlank()) {
                                     val hasOnDate = boardMatches.any {
-                                        it.matchDate == adminDateFilter &&
+                                        MyanmarTimeUtil.isMatchInSlateDate(it, adminDateFilter) &&
                                             FootballFeedService.canonicalLeagueName(it.league)
                                                 .equals(picked, ignoreCase = true)
                                     }
@@ -1586,9 +1582,37 @@ fun AdminExpressBoardTab(
         if (showMatchesTable) {
             if (filteredMatches.isEmpty()) {
                 item {
-                    EmptyStateCard(
-                        message = "$boardTitle တွင် ပွဲစဉ်မရှိသေးပါ — 'အလိုအလျောက်ထည့်မည်' သို့မဟုတ် 'ပွဲစဉ်သစ် ထည့်မည်' ကို နှိပ်ပါ။"
-                    )
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = DeepPitchElevated),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (boardMatches.isNotEmpty() && adminDateFilter.isNotBlank()) {
+                                    "$adminDateFilter ရက်စွဲတွင် ပွဲစဉ်မရှိသေးပါ (အခြားရက်များတွင် ${boardMatches.size} ပွဲရှိ)"
+                                } else {
+                                    "$boardTitle တွင် ပွဲစဉ်မရှိသေးပါ — 'အလိုအလျောက်ထည့်မည်' သို့မဟုတ် 'ပွဲစဉ်သစ် ထည့်မည်' ကို နှိပ်ပါ။"
+                                },
+                                color = Color(0xFFB4C8BE),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (selectedAdminLeagues != null || adminSearchQuery.isNotBlank() || adminDateFilter.isNotBlank()) {
+                                TextButton(onClick = {
+                                    selectedAdminLeagues = null
+                                    adminSearchQuery = ""
+                                    adminDateFilter = ""
+                                }) {
+                                    Text("အားလုံးပြန်ကြည့်မည်", color = accent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 item {
