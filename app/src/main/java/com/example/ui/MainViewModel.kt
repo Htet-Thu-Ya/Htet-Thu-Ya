@@ -1307,6 +1307,30 @@ class MainViewModel(
                 return
             }
         }
+        var effectiveGrossMult = 0.0
+        var effectiveNetMult = multiplier
+        var lockNetPayout = false
+        if (isFootballOrder && matchIds.isNotEmpty()) {
+            val loadedMatches = (matches.value as? UiState.Success)?.data.orEmpty().associateBy { it.id }
+            val resolvedPicks = matchIds.mapIndexed { idx, mId ->
+                val pk = pickKeys.getOrNull(idx).orEmpty()
+                val m = loadedMatches[mId]
+                val rawOdds = when {
+                    m == null -> 2.0
+                    pk == "w1" -> m.win1Odds
+                    pk == "draw" -> m.drawOdds
+                    pk == "w2" -> m.win2Odds
+                    pk == "over" && orderType == "one_express" -> m.overOdds
+                    pk == "under" && orderType == "one_express" -> m.underOdds
+                    else -> 2.0
+                }
+                pk to rawOdds
+            }
+            val (gMult, nMult) = bCfg.resolveNetSlipMultipliers(orderType, resolvedPicks)
+            effectiveGrossMult = gMult
+            effectiveNetMult = nMult
+            lockNetPayout = true
+        }
         val autoAcc = if (isLotteryOrder) {
             lottery2D3DConfig.value.autoAcceptLotteryOrders || bCfg.autoAcceptOrders
         } else {
@@ -1326,14 +1350,16 @@ class MainViewModel(
                 matchIds = matchIds,
                 drawRound = drawRound,
                 stakeKs = stakeKs,
-                multiplier = multiplier,
+                multiplier = effectiveNetMult,
                 pickKeys = pickKeys,
                 autoAccept = autoAcc,
                 matchKickoffMs = effectiveKickoffMs,
                 scanAtMs = effectiveScanAtMs,
                 matchKickoffText = matchKickoffText,
                 bettingConfig = bCfg,
-                lotteryConfig = lottery2D3DConfig.value
+                lotteryConfig = lottery2D3DConfig.value,
+                grossMultiplier = effectiveGrossMult,
+                netPayoutLocked = lockNetPayout
             )
             if (res.isSuccess) onSuccess()
             res.map { }
@@ -1937,8 +1963,9 @@ class MainViewModel(
         maxParlayPayoutKs: Long = bettingConfig.value.maxParlayPayoutKs,
         parlayCommissionByLegs: Map<String, Double> = bettingConfig.value.parlayCommissionByLegs,
         cashOutEnabled: Boolean = bettingConfig.value.cashOutEnabled,
-        cashOutMarginPct: Double = bettingConfig.value.cashOutMarginPct
-    ) = runAction("အနိုင်အကောက် (%) နှင့် မောင်းစည်းကမ်းချက်များ သိမ်းဆည်းပြီးပါပြီ") {
+        cashOutMarginPct: Double = bettingConfig.value.cashOutMarginPct,
+        parlayMultiplierByLegs: Map<String, Double> = bettingConfig.value.parlayMultiplierByLegs
+    ) = runAction("အနိုင်အကောက် (%) နှင့် မောင်းကြေး အဆများ သိမ်းဆည်းပြီးပါပြီ") {
         val res = repository.saveBettingConfig(
             winCommissionPercent = winCommissionPercent,
             winCommissionBasis = winCommissionBasis,
@@ -1951,10 +1978,11 @@ class MainViewModel(
             maxParlayPayoutKs = maxParlayPayoutKs,
             parlayCommissionByLegs = parlayCommissionByLegs,
             cashOutEnabled = cashOutEnabled,
-            cashOutMarginPct = cashOutMarginPct
+            cashOutMarginPct = cashOutMarginPct,
+            parlayMultiplierByLegs = parlayMultiplierByLegs
         )
         if (res.isSuccess) {
-            logAuditAsync("Updated betting config", "settings", "betting_config", "", "$winCommissionPercent% ($winCommissionBasis), Legs $minParlayLegs-$maxParlayLegs, CashOut=$cashOutEnabled")
+            logAuditAsync("Updated betting config", "settings", "betting_config", "", "$winCommissionPercent% ($winCommissionBasis), Legs $minParlayLegs-$maxParlayLegs, MultLegs=${parlayMultiplierByLegs.size}, CashOut=$cashOutEnabled")
         }
         res
     }
@@ -1976,7 +2004,8 @@ class MainViewModel(
             maxParlayPayoutKs = cur.maxParlayPayoutKs,
             parlayCommissionByLegs = cur.parlayCommissionByLegs,
             cashOutEnabled = cur.cashOutEnabled,
-            cashOutMarginPct = cur.cashOutMarginPct
+            cashOutMarginPct = cur.cashOutMarginPct,
+            parlayMultiplierByLegs = cur.parlayMultiplierByLegs
         )
         if (res.isSuccess) {
             logAuditAsync("Toggled auto-accept orders", "settings", "betting_config", "", "AutoAccept=$enabled")
@@ -2602,7 +2631,7 @@ class MainViewModel(
                 res.onSuccess { outcome ->
                     val label = cleanDate ?: "ယနေ့/မနက်ဖြန်"
                     if (outcome.syncedCount > 0) {
-                        _events.emit("$label 1xBET ပွဲကြေး ${outcome.syncedCount} ပွဲ အလိုအလျောက်ထည့်သွင်းပြီးပါပြီ (လိုတရ APK ကြေး x1.90)")
+                        _events.emit("$label 1xBET ပွဲကြေး ${outcome.syncedCount} ပွဲ အလိုအလျောက်ထည့်သွင်းပြီးပါပြီ (မြန်မာကြေး 2 ဆ)")
                         logAuditAsync(
                             "Synced 1xBET board",
                             "board",

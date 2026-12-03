@@ -278,8 +278,8 @@ data class SportMatch(
     val kickoffLabel: String = "",
     val handicapLine: String = "",
     val goalLine: String = "",
-    val bodyOdds: Double = 1.90,
-    val goalOdds: Double = 1.90,
+    val bodyOdds: Double = 2.00,
+    val goalOdds: Double = 2.00,
     val win1Odds: Double = 1.90,
     val drawOdds: Double = 3.20,
     val win2Odds: Double = 1.90,
@@ -339,6 +339,8 @@ data class BetOrder(
     val drawRound: String = "",
     val stakeKs: Long = 0L,
     val multiplier: Double = 1.0,
+    val grossMultiplier: Double = 0.0,
+    val netPayoutLocked: Boolean = false,
     val potentialPayoutKs: Long = 0L,
     val actualPayoutKs: Long = 0L,
     val commissionPercent: Double = 0.0,
@@ -532,6 +534,7 @@ data class BettingConfig(
     val maxParlayStakeKs: Long = 5_000_000L,
     val maxParlayPayoutKs: Long = 50_000_000L,
     val parlayCommissionByLegs: Map<String, Double> = emptyMap(),
+    val parlayMultiplierByLegs: Map<String, Double> = emptyMap(),
     val cashOutEnabled: Boolean = true,
     val cashOutMarginPct: Double = 10.0,
     val updatedBy: String = "",
@@ -543,6 +546,84 @@ data class BettingConfig(
             if (legPct != null) return legPct.coerceIn(0.0, 50.0)
         }
         return winCommissionPercent.coerceIn(0.0, 50.0)
+    }
+
+    fun isMyanmarKyayLeg(orderType: String, pickKey: String): Boolean {
+        return orderType in listOf("body_goal", "parlay", "five_five_five") ||
+            pickKey in listOf("home", "away")
+    }
+
+    fun resolveLegGrossOdds(orderType: String, pickKey: String, matchOdds: Double): Double {
+        return if (orderType == "one_express" && pickKey in listOf("w1", "draw", "w2", "over", "under")) {
+            matchOdds.coerceIn(1.01, 100.0)
+        } else {
+            2.0
+        }
+    }
+
+    private fun applyPercentToMultiplier(grossMult: Double, pct: Double): Double {
+        val cleanPct = pct.coerceIn(0.0, 50.0)
+        if (cleanPct <= 0.0 || grossMult <= 1.0) return grossMult
+        return if (winCommissionBasis == "profit") {
+            1.0 + (grossMult - 1.0) * (1.0 - cleanPct / 100.0)
+        } else {
+            grossMult * (1.0 - cleanPct / 100.0)
+        }
+    }
+
+    private fun roundMult(value: Double): Double =
+        kotlin.math.round(value.coerceIn(1.0, 10000.0) * 10000.0) / 10000.0
+
+    /**
+     * Returns Pair(grossMultiplier, netMultiplier) for a customer bet slip.
+     * Myanmar Body/Goal & 555 Mix legs start at 2.0x per leg, then apply either
+     * Admin's per-leg multiplier (`parlayMultiplierByLegs`) or commission % (`winCommissionPercent`).
+     */
+    fun resolveNetSlipMultipliers(
+        orderType: String,
+        picks: List<Pair<String, Double>>
+    ): Pair<Double, Double> {
+        if (picks.isEmpty()) return 1.0 to 1.0
+        val legCount = picks.size
+        val allMyanmar = picks.all { isMyanmarKyayLeg(orderType, it.first) } ||
+            orderType in listOf("body_goal", "parlay", "five_five_five")
+        if (allMyanmar) {
+            var gross = 1.0
+            repeat(legCount) { gross *= 2.0 }
+            gross = gross.coerceAtMost(10000.0)
+            val explicitMult = parlayMultiplierByLegs[legCount.toString()]
+            if (explicitMult != null && explicitMult >= 1.0) {
+                return roundMult(gross) to roundMult(explicitMult)
+            }
+            val pct = resolveCommissionPercent(orderType, legCount)
+            val net = applyPercentToMultiplier(gross, pct)
+            return roundMult(gross) to roundMult(net)
+        }
+        val gross = picks.fold(1.0) { acc, (pk, o) ->
+            acc * resolveLegGrossOdds(orderType, pk, o)
+        }.coerceIn(1.0, 10000.0)
+        val explicitMult = if (legCount >= 2) parlayMultiplierByLegs[legCount.toString()] else null
+        val net = if (explicitMult != null && explicitMult >= 1.0 && picks.none { it.first in listOf("w1", "draw", "w2") }) {
+            explicitMult
+        } else {
+            val pct = resolveCommissionPercent(orderType, legCount)
+            applyPercentToMultiplier(gross, pct)
+        }
+        return roundMult(gross) to roundMult(net)
+    }
+
+    fun computeNetPayoutKs(
+        stakeKs: Long,
+        netMultiplier: Double,
+        isParlay: Boolean
+    ): Long {
+        if (stakeKs <= 0L) return 0L
+        val raw = (stakeKs * netMultiplier).roundToLong().coerceAtLeast(stakeKs)
+        return if (isParlay && maxParlayPayoutKs > 0L) {
+            raw.coerceAtMost(maxParlayPayoutKs).coerceAtLeast(stakeKs)
+        } else {
+            raw
+        }
     }
 
     fun computeCommissionAndNet(
@@ -560,6 +641,50 @@ data class BettingConfig(
         val commissionKs = ((baseKs * pct) / 100.0).roundToLong().coerceIn(0L, grossPayoutKs)
         val netPayoutKs = (grossPayoutKs - commissionKs).coerceAtLeast(0L)
         return commissionKs to netPayoutKs
+    }
+
+    companion object {
+        fun formatMultiplierLabel(multiplier: Double): String {
+            val roundedInt = multiplier.roundToLong()
+            return if (kotlin.math.abs(multiplier - roundedInt.toDouble()) < 0.005) {
+                "$roundedInt ဆ"
+            } else {
+                val formatted = String.format(java.util.Locale.US, "%.2f", multiplier)
+                    .trimEnd('0')
+                    .trimEnd('.')
+                "$formatted ဆ"
+            }
+        }
+
+        fun myanmarStandardTwentyPctMultipliers(): Map<String, Double> = mapOf(
+            "1" to 1.95,
+            "2" to 3.2,
+            "3" to 6.4,
+            "4" to 12.8,
+            "5" to 25.6,
+            "6" to 51.2,
+            "7" to 102.4,
+            "8" to 204.8,
+            "9" to 409.6,
+            "10" to 819.2,
+            "11" to 1638.4,
+            "12" to 3276.8
+        )
+
+        fun myanmarFullTwoXMultipliers(): Map<String, Double> = mapOf(
+            "1" to 2.0,
+            "2" to 4.0,
+            "3" to 8.0,
+            "4" to 16.0,
+            "5" to 32.0,
+            "6" to 64.0,
+            "7" to 128.0,
+            "8" to 256.0,
+            "9" to 512.0,
+            "10" to 1024.0,
+            "11" to 2048.0,
+            "12" to 4096.0
+        )
     }
 }
 

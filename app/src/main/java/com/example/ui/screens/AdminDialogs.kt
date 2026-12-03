@@ -156,8 +156,8 @@ fun AddMatchDialog(
     var kickoff by remember { mutableStateOf("Tonight 21:00") }
     var handicap by remember { mutableStateOf("Home -0.5") }
     var goalLine by remember { mutableStateOf("2.5") }
-    var bodyOdds by remember { mutableStateOf("1.90") }
-    var goalOdds by remember { mutableStateOf("1.90") }
+    var bodyOdds by remember { mutableStateOf("2.00") }
+    var goalOdds by remember { mutableStateOf("2.00") }
     var win1Odds by remember { mutableStateOf("1.95") }
     var drawOdds by remember { mutableStateOf("3.45") }
     var win2Odds by remember { mutableStateOf("3.70") }
@@ -175,16 +175,16 @@ fun AddMatchDialog(
     }
 
     var lastAutoOneExp by remember {
-        mutableStateOf(KyayFormatter.formatOneExpressKyay("Home -0.5", "2.5", 1.90, 1.90))
+        mutableStateOf(KyayFormatter.formatOneExpressKyay("Home -0.5", "2.5", 2.00, 2.00))
     }
     var lastAutoFff by remember {
-        mutableStateOf(KyayFormatter.formatFiveFiveFiveKyay("Home -0.5", "2.5", 1.90, 1.90))
+        mutableStateOf(KyayFormatter.formatFiveFiveFiveKyay("Home -0.5", "2.5", 2.00, 2.00))
     }
     fun syncKyayLabels(
         nextH: String = handicap,
         nextG: String = goalLine,
-        nextBO: Double = bodyOdds.toDoubleOrNull() ?: 1.90,
-        nextGO: Double = goalOdds.toDoubleOrNull() ?: 1.90
+        nextBO: Double = bodyOdds.toDoubleOrNull() ?: 2.00,
+        nextGO: Double = goalOdds.toDoubleOrNull() ?: 2.00
     ) {
         val nextOne = KyayFormatter.formatOneExpressKyay(nextH, nextG, nextBO, nextGO)
         if (boardMode == "one_express" && (oneExpKyay.isBlank() || oneExpKyay == lastAutoOneExp)) {
@@ -340,7 +340,7 @@ fun AddMatchDialog(
                         onValueChange = {
                             val filtered = it.filter { c -> c.isDigit() || c == '.' }
                             bodyOdds = filtered
-                            syncKyayLabels(nextBO = filtered.toDoubleOrNull() ?: 1.90)
+                            syncKyayLabels(nextBO = filtered.toDoubleOrNull() ?: 2.00)
                         },
                         label = { Text("Body Odds") },
                         singleLine = true,
@@ -352,7 +352,7 @@ fun AddMatchDialog(
                         onValueChange = {
                             val filtered = it.filter { c -> c.isDigit() || c == '.' }
                             goalOdds = filtered
-                            syncKyayLabels(nextGO = filtered.toDoubleOrNull() ?: 1.90)
+                            syncKyayLabels(nextGO = filtered.toDoubleOrNull() ?: 2.00)
                         },
                         label = { Text("Goal Odds") },
                         singleLine = true,
@@ -382,8 +382,8 @@ fun AddMatchDialog(
                             kickoff,
                             handicap,
                             goalLine,
-                            bodyOdds.toDoubleOrNull() ?: 1.90,
-                            goalOdds.toDoubleOrNull() ?: 1.90,
+                            bodyOdds.toDoubleOrNull() ?: 2.00,
+                            goalOdds.toDoubleOrNull() ?: 2.00,
                             oneExpKyay,
                             fffKyay,
                             xBetSpec,
@@ -397,8 +397,8 @@ fun AddMatchDialog(
                             kickoff,
                             handicap,
                             goalLine,
-                            bodyOdds.toDoubleOrNull() ?: 1.90,
-                            goalOdds.toDoubleOrNull() ?: 1.90,
+                            bodyOdds.toDoubleOrNull() ?: 2.00,
+                            goalOdds.toDoubleOrNull() ?: 2.00,
                             oneExpKyay,
                             fffKyay,
                             xBetSpec
@@ -1400,7 +1400,9 @@ fun SettleWinDialog(
     onDismiss: () -> Unit,
     onConfirm: (commissionPercent: Double, grossPayoutKs: Long, note: String) -> Unit
 ) {
-    val initialPctStr = if (bettingConfig.winCommissionPercent % 1.0 == 0.0) {
+    val initialPctStr = if (order.netPayoutLocked) {
+        "0"
+    } else if (bettingConfig.winCommissionPercent % 1.0 == 0.0) {
         bettingConfig.winCommissionPercent.toInt().toString()
     } else {
         bettingConfig.winCommissionPercent.toString()
@@ -1411,7 +1413,11 @@ fun SettleWinDialog(
 
     val grossKs = (grossInput.toLongOrNull() ?: order.potentialPayoutKs).coerceAtLeast(1L)
     val pct = (commissionPctInput.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 50.0)
-    val (commissionKs, netPayoutKs) = bettingConfig.computeCommissionAndNet(order.stakeKs, grossKs, pct)
+    val (commissionKs, netPayoutKs) = if (order.netPayoutLocked && pct == 0.0) {
+        0L to grossKs
+    } else {
+        bettingConfig.computeCommissionAndNet(order.stakeKs, grossKs, pct)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1423,9 +1429,24 @@ fun SettleWinDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "${order.customerName} • ထိုးကြေး: ${formatKs(order.stakeKs)}",
+                    "${order.customerName} • ထိုးကြေး: ${formatKs(order.stakeKs)} (${BettingConfig.formatMultiplierLabel(order.multiplier)})",
                     fontWeight = FontWeight.Bold
                 )
+                if (order.netPayoutLocked) {
+                    Surface(
+                        color = Color(0xFFDCFCE7),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "အသားတင် တွက်ပြီးသား (Net Locked): ${formatKs(order.potentialPayoutKs)} — ထပ်မံအကောက်မနှုတ်ပါ",
+                            color = PitchEmeraldDark,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 order.selections.take(4).forEach { sel ->
                     Text("• $sel", style = MaterialTheme.typography.bodySmall)
                 }
@@ -1435,7 +1456,7 @@ fun SettleWinDialog(
                 OutlinedTextField(
                     value = grossInput,
                     onValueChange = { grossInput = it.filter { c -> c.isDigit() }.take(9) },
-                    label = { Text("မူလအနိုင်ရငွေ (Ks)") },
+                    label = { Text(if (order.netPayoutLocked) "အသားတင် အနိုင်ရငွေ (Ks)" else "မူလအနိုင်ရငွေ (Ks)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("settle_win_gross_input")
@@ -1445,7 +1466,7 @@ fun SettleWinDialog(
                     onValueChange = { commissionPctInput = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
                     label = {
                         val basisLabel = if (bettingConfig.winCommissionBasis == "profit") "အမြတ်ငွေပေါ်" else "စုစုပေါင်းအလျော်ငွေပေါ်"
-                        Text("အနိုင်အကောက် % ($basisLabel)")
+                        Text(if (order.netPayoutLocked) "ထပ်ဆောင်းအကောက် % (ပုံမှန် 0%)" else "အနိုင်အကောက် % ($basisLabel)")
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,

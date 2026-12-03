@@ -13,7 +13,7 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 sealed interface AutoSettleDecision {
-    data class Win(val grossPayoutKs: Long, val note: String) : AutoSettleDecision
+    data class Win(val grossPayoutKs: Long, val note: String, val isNetPayout: Boolean = false) : AutoSettleDecision
     data class PushRefund(val note: String) : AutoSettleDecision
     data class PartialReturn(val returnKs: Long, val note: String) : AutoSettleDecision
     data class Loss(val note: String) : AutoSettleDecision
@@ -72,7 +72,7 @@ object AutoSettleEngine {
         return when (order.orderType) {
             "three_d" -> evaluateLottery(order, draws, digitCount = 3, label = "3D", live2DConfig = null, live2DStatus = null, nowMs = nowMs)
             "two_d" -> evaluateLottery(order, draws, digitCount = 2, label = "2D", live2DConfig = live2DConfig, live2DStatus = live2DStatus, nowMs = nowMs)
-            "body_goal", "parlay", "one_express", "five_five_five" -> evaluateSports(order, matchesById)
+            "body_goal", "parlay", "one_express", "five_five_five" -> evaluateSports(order, matchesById, bettingConfig)
             else -> AutoSettleDecision.NotReady
         }
     }
@@ -215,16 +215,20 @@ object AutoSettleEngine {
 
     private fun evaluateSports(
         order: BetOrder,
-        matchesById: Map<String, SportMatch>
+        matchesById: Map<String, SportMatch>,
+        bettingConfig: BettingConfig = BettingConfig()
     ): AutoSettleDecision {
         if (order.matchIds.isEmpty() || order.selections.isEmpty()) return AutoSettleDecision.NotReady
         if (order.matchIds.size != order.selections.size) return AutoSettleDecision.NotReady
 
         var combinedReturnFactor = 1.0
+        var activeNonPushLegs = 0
+        var allActiveFullWins = true
         var hasLoss = false
         var hasUnfinishedLeg = false
         val finishedLossSummaries = mutableListOf<String>()
         val legSummaries = mutableListOf<String>()
+        val useMyanmarBase = order.orderType in listOf("body_goal", "parlay", "five_five_five")
 
         for (i in order.selections.indices) {
             val matchId = order.matchIds[i]
@@ -262,15 +266,23 @@ object AutoSettleEngine {
                 combinedReturnFactor = 0.0
                 break
             } else {
-                val legOdds = when (pickSide) {
-                    "w1" -> match.win1Odds
-                    "draw" -> match.drawOdds
-                    "w2" -> match.win2Odds
-                    "over" -> if (match.boardSource == "one_express") match.overOdds else match.goalOdds
-                    "under" -> if (match.boardSource == "one_express") match.underOdds else match.goalOdds
-                    "home", "away" -> match.bodyOdds
-                    else -> match.goalOdds
-                }.coerceAtLeast(1.0)
+                val legOdds = if (order.netPayoutLocked && (useMyanmarBase || pickSide in listOf("home", "away"))) {
+                    2.0
+                } else {
+                    when (pickSide) {
+                        "w1" -> match.win1Odds
+                        "draw" -> match.drawOdds
+                        "w2" -> match.win2Odds
+                        "over" -> match.overOdds
+                        "under" -> match.underOdds
+                        "home", "away" -> match.bodyOdds
+                        else -> match.goalOdds
+                    }.coerceAtLeast(1.0)
+                }
+                if (abs(legScoreRatio) > 0.001) {
+                    activeNonPushLegs++
+                    if (legScoreRatio < 0.999) allActiveFullWins = false
+                }
                 // Convert leg score ratio (-1..+1) into cash return multiplier
                 // +1.0 -> legOdds, +0.5 -> 1 + (legOdds - 1)*0.5, 0.0 -> 1.0, -0.5 -> 0.5
                 val legReturnMult = if (legScoreRatio >= 0.0) {
@@ -297,6 +309,56 @@ object AutoSettleEngine {
 
         if (combinedReturnFactor <= 0.001) {
             return AutoSettleDecision.Loss("အလိုအလျောက် စာရင်းပိတ် ($summaryTag)")
+        }
+
+        // If netPayoutLocked (placed with Myanmar 2.0x / parlayMultiplierByLegs), return net payout directly (isNetPayout = true)
+        if (order.netPayoutLocked) {
+            val isFullWinAllLegs = allActiveFullWins && activeNonPushLegs == order.selections.size && combinedReturnFactor > 1.0
+            val netPayout = when {
+                isFullWinAllLegs -> order.potentialPayoutKs
+                activeNonPushLegs == 0 -> order.stakeKs
+                allActiveFullWins -> {
+                    val effectivePicks = List(activeNonPushLegs) { "home" to 2.0 }
+                    val (_, effectiveNetMult) = bettingConfig.resolveNetSlipMultipliers(
+                        if (activeNonPushLegs == 1) "body_goal" else order.orderType,
+                        effectivePicks
+                    )
+                    bettingConfig.computeNetPayoutKs(order.stakeKs, effectiveNetMult, activeNonPushLegs >= 2)
+                }
+                combinedReturnFactor > 1.0 -> {
+                    val explicitMult = bettingConfig.parlayMultiplierByLegs[activeNonPushLegs.coerceAtLeast(1).toString()]
+                    val grossAtActive = if (activeNonPushLegs > 0) {
+                        var g = 1.0
+                        repeat(activeNonPushLegs) { g *= 2.0 }
+                        g
+                    } else 1.0
+                    val adjustedNetFactor = if (explicitMult != null && explicitMult >= 1.0 && grossAtActive > 1.0) {
+                        combinedReturnFactor * (explicitMult / grossAtActive)
+                    } else {
+                        val pct = bettingConfig.resolveCommissionPercent(order.orderType, activeNonPushLegs.coerceAtLeast(1))
+                        val grossReturn = (order.stakeKs * combinedReturnFactor).roundToLong()
+                        val (_, net) = bettingConfig.computeCommissionAndNet(order.stakeKs, grossReturn, pct)
+                        net.toDouble() / order.stakeKs.coerceAtLeast(1L).toDouble()
+                    }
+                    (order.stakeKs * adjustedNetFactor).roundToLong()
+                }
+                else -> (order.stakeKs * combinedReturnFactor).roundToLong()
+            }
+            return when {
+                netPayout > order.stakeKs -> AutoSettleDecision.Win(
+                    grossPayoutKs = netPayout,
+                    note = "အလိုအလျောက် အနိုင် ($summaryTag)",
+                    isNetPayout = true
+                )
+                netPayout == order.stakeKs -> AutoSettleDecision.PushRefund(
+                    note = "အလိုအလျောက် သရေ (Push) ငွေပြန်အမ်း ($summaryTag)"
+                )
+                netPayout > 0L -> AutoSettleDecision.PartialReturn(
+                    returnKs = netPayout,
+                    note = "အလိုအလျောက် တစ်ဝက်ရှုံး ပြန်အမ်းငွေ ($summaryTag)"
+                )
+                else -> AutoSettleDecision.Loss("အလိုအလျောက် စာရင်းပိတ် ($summaryTag)")
+            }
         }
 
         // Preserve exact potentialPayoutKs when all legs are full wins so manual & auto match 1:1

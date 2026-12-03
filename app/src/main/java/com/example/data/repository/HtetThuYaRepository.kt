@@ -792,7 +792,9 @@ class HtetThuYaRepository(
         scanAtMs: Long = 0L,
         matchKickoffText: String = "",
         bettingConfig: BettingConfig? = null,
-        lotteryConfig: Lottery2D3DControlConfig? = null
+        lotteryConfig: Lottery2D3DControlConfig? = null,
+        grossMultiplier: Double = 0.0,
+        netPayoutLocked: Boolean = false
     ): Result<String> {
         val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val orderPath = "orders/$orderId"
@@ -801,7 +803,7 @@ class HtetThuYaRepository(
             require(orderType in listOf("parlay", "body_goal", "one_express", "five_five_five", "three_d", "two_d")) { "Invalid order type" }
             require(selections.isNotEmpty() && selections.size <= 30) { "Select 1 to 30 picks" }
             require(stakeKs in 100L..10_000_000L) { "Stake must be between 100 and 10,000,000 Ks" }
-            require(multiplier in 1.0..1000.0) { "Invalid multiplier" }
+            require(multiplier in 1.0..10000.0) { "Invalid multiplier" }
 
             if (orderType == "parlay" && bettingConfig != null) {
                 val legCount = matchIds.size.coerceAtLeast(selections.size)
@@ -936,6 +938,8 @@ class HtetThuYaRepository(
                         "drawRound" to safeRound,
                         "stakeKs" to stakeKs,
                         "multiplier" to multiplier,
+                        "grossMultiplier" to grossMultiplier.coerceIn(0.0, 10000.0),
+                        "netPayoutLocked" to netPayoutLocked,
                         "potentialPayoutKs" to potentialPayout,
                         "actualPayoutKs" to 0L,
                         "commissionPercent" to 0.0,
@@ -1417,7 +1421,8 @@ class HtetThuYaRepository(
         adminNote: String,
         bettingConfig: BettingConfig = BettingConfig(),
         customCommissionPercent: Double? = null,
-        customGrossPayoutKs: Long? = null
+        customGrossPayoutKs: Long? = null,
+        isNetPayoutOverride: Boolean = false
     ): Result<Unit> {
         val path = "orders/${order.id}"
         return try {
@@ -1428,10 +1433,24 @@ class HtetThuYaRepository(
             val lbRef = db.collection("leaderboard").document(order.userId)
             val txRef = db.collection("transactions").document("tx_${UUID.randomUUID().toString().replace("-", "").take(16)}")
 
-            val grossPayout = (customGrossPayoutKs ?: order.potentialPayoutKs).coerceIn(1L, 1_000_000_000L)
-            val resolvedDefaultPct = bettingConfig.resolveCommissionPercent(order.orderType, order.matchIds.size)
-            val appliedPct = (customCommissionPercent ?: resolvedDefaultPct).coerceIn(0.0, 50.0)
-            val (commissionKs, payout) = bettingConfig.computeCommissionAndNet(order.stakeKs, grossPayout, appliedPct)
+            val useLockedNet = isNetPayoutOverride || (order.netPayoutLocked && customCommissionPercent == null)
+            val (appliedPct, commissionKs, payout) = if (useLockedNet) {
+                val netPay = (customGrossPayoutKs ?: order.potentialPayoutKs).coerceIn(1L, 1_000_000_000L)
+                val grossRef = if (order.grossMultiplier > order.multiplier) {
+                    (order.stakeKs * order.grossMultiplier).roundToLong().coerceAtLeast(netPay)
+                } else {
+                    netPay
+                }
+                val infoComm = (grossRef - netPay).coerceAtLeast(0L)
+                val infoPct = if (infoComm > 0L) bettingConfig.resolveCommissionPercent(order.orderType, order.matchIds.size) else 0.0
+                Triple(infoPct, infoComm, netPay)
+            } else {
+                val grossPayout = (customGrossPayoutKs ?: order.potentialPayoutKs).coerceIn(1L, 1_000_000_000L)
+                val resolvedDefaultPct = bettingConfig.resolveCommissionPercent(order.orderType, order.matchIds.size)
+                val pct = (customCommissionPercent ?: resolvedDefaultPct).coerceIn(0.0, 50.0)
+                val (cKs, pKs) = bettingConfig.computeCommissionAndNet(order.stakeKs, grossPayout, pct)
+                Triple(pct, cKs, pKs)
+            }
             val bonusPts = (order.stakeKs / 100L).coerceAtLeast(10L)
             val noteSuffix = if (commissionKs > 0L) " (အကောက် ${appliedPct}% -${commissionKs} Ks)" else ""
             val finalNote = (adminNote.trim().ifBlank { "အနိုင်ရ - ငွေရှင်းပြီး" } + noteSuffix).take(200)
@@ -3236,7 +3255,8 @@ class HtetThuYaRepository(
         maxParlayPayoutKs: Long = 100_000_000L,
         parlayCommissionByLegs: Map<String, Double> = emptyMap(),
         cashOutEnabled: Boolean = true,
-        cashOutMarginPct: Double = 10.0
+        cashOutMarginPct: Double = 10.0,
+        parlayMultiplierByLegs: Map<String, Double> = emptyMap()
     ): Result<Unit> {
         val path = "app_settings/betting_config"
         return try {
@@ -3251,6 +3271,10 @@ class HtetThuYaRepository(
                 .filter { it.key.trim().isNotBlank() }
                 .take(20)
                 .associate { (k, v) -> k.trim().take(8) to v.coerceIn(0.0, 50.0) }
+            val cleanLegMult = parlayMultiplierByLegs.entries
+                .filter { it.key.trim().isNotBlank() && it.value >= 1.0 }
+                .take(20)
+                .associate { (k, v) -> k.trim().take(8) to v.coerceIn(1.0, 10000.0) }
             db.collection("app_settings").document("betting_config").set(
                 mapOf(
                     "winCommissionPercent" to winCommissionPercent.coerceIn(0.0, 50.0),
@@ -3263,6 +3287,7 @@ class HtetThuYaRepository(
                     "maxParlayStakeKs" to safeMaxStake,
                     "maxParlayPayoutKs" to safeMaxPayout,
                     "parlayCommissionByLegs" to cleanLegComm,
+                    "parlayMultiplierByLegs" to cleanLegMult,
                     "cashOutEnabled" to cashOutEnabled,
                     "cashOutMarginPct" to cashOutMarginPct.coerceIn(0.0, 50.0),
                     "updatedBy" to adminUid,
@@ -4055,7 +4080,8 @@ class HtetThuYaRepository(
                             order = order,
                             adminNote = decision.note,
                             bettingConfig = bettingConfig,
-                            customGrossPayoutKs = decision.grossPayoutKs
+                            customGrossPayoutKs = decision.grossPayoutKs,
+                            isNetPayoutOverride = decision.isNetPayout
                         )
                         if (res.isSuccess) wonCount++
                     }
@@ -4147,7 +4173,8 @@ class HtetThuYaRepository(
                         order = order,
                         adminNote = decision.note,
                         bettingConfig = bettingConfig,
-                        customGrossPayoutKs = decision.grossPayoutKs
+                        customGrossPayoutKs = decision.grossPayoutKs,
+                        isNetPayoutOverride = decision.isNetPayout
                     )
                     res.getOrElse { throw it }
                     Result.success("${order.customerName} (${orderTypeLabel(order.orderType)}) အလိုအလျောက် အနိုင်ရှင်းပြီးပါပြီ")
@@ -4889,8 +4916,8 @@ class HtetThuYaRepository(
                     "kickoffEpochMs" to k1,
                     "handicapLine" to "Home -0.5",
                     "goalLine" to "2.5/3",
-                    "bodyOdds" to 1.92,
-                    "goalOdds" to 1.90,
+                    "bodyOdds" to 2.00,
+                    "goalOdds" to 2.00,
                     "status" to "open",
                     "homeScore" to 0L,
                     "awayScore" to 0L,
@@ -4908,8 +4935,8 @@ class HtetThuYaRepository(
                     "kickoffEpochMs" to k2,
                     "handicapLine" to "Home -0+50",
                     "goalLine" to "3.0",
-                    "bodyOdds" to 1.95,
-                    "goalOdds" to 1.88,
+                    "bodyOdds" to 2.00,
+                    "goalOdds" to 2.00,
                     "status" to "open",
                     "homeScore" to 0L,
                     "awayScore" to 0L,
@@ -4927,8 +4954,8 @@ class HtetThuYaRepository(
                     "kickoffEpochMs" to k3,
                     "handicapLine" to "Home -0.5",
                     "goalLine" to "3-30",
-                    "bodyOdds" to 1.90,
-                    "goalOdds" to 1.94,
+                    "bodyOdds" to 2.00,
+                    "goalOdds" to 2.00,
                     "status" to "open",
                     "homeScore" to 0L,
                     "awayScore" to 0L,
@@ -4946,8 +4973,8 @@ class HtetThuYaRepository(
                     "kickoffEpochMs" to 0L,
                     "handicapLine" to "Home -0.5",
                     "goalLine" to "2.5",
-                    "bodyOdds" to 1.90,
-                    "goalOdds" to 1.90,
+                    "bodyOdds" to 2.00,
+                    "goalOdds" to 2.00,
                     "status" to "finished",
                     "homeScore" to 2L,
                     "awayScore" to 1L,

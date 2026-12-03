@@ -263,7 +263,7 @@ fun AdminDashboardScreen(
     onRefreshAll: () -> Unit,
     onUpdateNotificationSettings: ((NotificationChannelSettings) -> NotificationChannelSettings) -> Unit = {},
     onSaveReferralConfig: (ReferralConfig) -> Unit = {},
-    onSaveBettingConfigFull: (Double, String, Boolean, Boolean, Int, Int, Long, Long, Long, Map<String, Double>, Boolean, Double) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onSaveBettingConfigFull: (Double, String, Boolean, Boolean, Int, Int, Long, Long, Long, Map<String, Double>, Boolean, Double, Map<String, Double>) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onSaveActiveMatchDates: (List<String>) -> Unit = {},
     onStartVoiceNoteRecording: () -> Unit = {},
     onStopAndSendAdminDirectVoiceNote: (String) -> Unit = {},

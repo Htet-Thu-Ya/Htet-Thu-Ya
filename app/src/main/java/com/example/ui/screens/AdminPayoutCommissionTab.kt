@@ -68,12 +68,13 @@ import com.example.ui.theme.DeepPitchSurface
 import com.example.ui.theme.InkDark
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PitchEmerald
+import kotlin.math.roundToLong
 
 private data class SimLegUiState(
     val marketType: String = "goal",
     val lineText: String = "3 +50",
     val pickSide: String = "over",
-    val oddsText: String = "1.90",
+    val oddsText: String = "2.00",
     val homeScore: Long = 2L,
     val awayScore: Long = 1L
 )
@@ -95,23 +96,27 @@ fun AdminPayoutCommissionTab(
         maxParlayPayoutKs: Long,
         parlayCommissionByLegs: Map<String, Double>,
         cashOutEnabled: Boolean,
-        cashOutMarginPct: Double
+        cashOutMarginPct: Double,
+        parlayMultiplierByLegs: Map<String, Double>
     ) -> Unit
 ) {
     var winCommPct by remember(bettingConfig) { mutableStateOf(bettingConfig.winCommissionPercent.toString()) }
     var winCommBasis by remember(bettingConfig) { mutableStateOf(bettingConfig.winCommissionBasis) }
     var autoSettle by remember(bettingConfig) { mutableStateOf(bettingConfig.autoSettleOrders) }
     var cashOutMargin by remember(bettingConfig) { mutableStateOf(bettingConfig.cashOutMarginPct.toString()) }
-    val legCommMap = remember { mutableStateMapOf<Int, String>() }
+    val legMultMap = remember { mutableStateMapOf<Int, String>() }
 
     LaunchedEffect(bettingConfig) {
         winCommPct = bettingConfig.winCommissionPercent.toString()
         winCommBasis = bettingConfig.winCommissionBasis
         autoSettle = bettingConfig.autoSettleOrders
         cashOutMargin = bettingConfig.cashOutMarginPct.toString()
-        legCommMap.clear()
-        (2..12).forEach { legs ->
-            legCommMap[legs] = bettingConfig.parlayCommissionByLegs[legs.toString()]?.toString() ?: ""
+        legMultMap.clear()
+        (1..12).forEach { legs ->
+            val v = bettingConfig.parlayMultiplierByLegs[legs.toString()]
+            legMultMap[legs] = if (v != null) {
+                if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
+            } else ""
         }
     }
 
@@ -124,30 +129,30 @@ fun AdminPayoutCommissionTab(
     var singleMarket by remember { mutableStateOf("goal") }
     var singleLine by remember { mutableStateOf("3 +50") }
     var singlePick by remember { mutableStateOf("over") }
-    var singleOddsText by remember { mutableStateOf("1.90") }
+    var singleOddsText by remember { mutableStateOf("2.00") }
     var singleHomeScore by remember { mutableLongStateOf(2L) }
     var singleAwayScore by remember { mutableLongStateOf(1L) }
 
-    // Parlay simulator legs (2..4 editable legs)
+    // Parlay simulator legs (2..5 editable legs)
     val parlayLegs = remember {
         mutableStateListOf(
-            SimLegUiState(marketType = "body", lineText = "Home -0+50", pickSide = "home", oddsText = "1.90", homeScore = 2L, awayScore = 1L),
-            SimLegUiState(marketType = "goal", lineText = "3=", pickSide = "over", oddsText = "1.90", homeScore = 3L, awayScore = 1L)
+            SimLegUiState(marketType = "body", lineText = "Home -0+50", pickSide = "home", oddsText = "2.00", homeScore = 2L, awayScore = 1L),
+            SimLegUiState(marketType = "goal", lineText = "3=", pickSide = "over", oddsText = "2.00", homeScore = 3L, awayScore = 1L)
         )
     }
 
     val liveDraftConfig = remember(
-        bettingConfig, winCommPct, winCommBasis, autoSettle, cashOutMargin, legCommMap.toMap()
+        bettingConfig, winCommPct, winCommBasis, autoSettle, cashOutMargin, legMultMap.toMap()
     ) {
-        val parsedPerLeg = (2..12).mapNotNull { legs ->
-            val pct = legCommMap[legs]?.toDoubleOrNull()
-            if (pct != null && pct >= 0.0) legs.toString() to pct.coerceIn(0.0, 50.0) else null
+        val parsedMults = (1..12).mapNotNull { legs ->
+            val m = legMultMap[legs]?.toDoubleOrNull()
+            if (m != null && m >= 1.0) legs.toString() to m.coerceIn(1.0, 10000.0) else null
         }.toMap()
         bettingConfig.copy(
             winCommissionPercent = (winCommPct.toDoubleOrNull() ?: bettingConfig.winCommissionPercent).coerceIn(0.0, 50.0),
             winCommissionBasis = winCommBasis,
             autoSettleOrders = autoSettle,
-            parlayCommissionByLegs = parsedPerLeg,
+            parlayMultiplierByLegs = parsedMults,
             cashOutMarginPct = (cashOutMargin.toDoubleOrNull() ?: bettingConfig.cashOutMarginPct).coerceIn(0.0, 50.0)
         )
     }
@@ -171,7 +176,7 @@ fun AdminPayoutCommissionTab(
                 marketType = singleMarket,
                 lineText = singleLine,
                 pickSide = singlePick,
-                odds = (singleOddsText.toDoubleOrNull() ?: 1.90).coerceIn(1.01, 25.0),
+                odds = (singleOddsText.toDoubleOrNull() ?: 2.00).coerceIn(1.01, 25.0),
                 stakeKs = simStake,
                 homeScore = singleHomeScore,
                 awayScore = singleAwayScore,
@@ -179,13 +184,13 @@ fun AdminPayoutCommissionTab(
                 overrideCommPct = simOverrideComm
             )
         } else {
-            AutoSettleEngine.simulateParlayBet(
+            val baseSim = AutoSettleEngine.simulateParlayBet(
                 legs = parlayLegs.map { leg ->
                     ParlaySimLegInput(
                         marketType = leg.marketType,
                         lineText = leg.lineText,
                         pickSide = leg.pickSide,
-                        odds = (leg.oddsText.toDoubleOrNull() ?: 1.90).coerceIn(1.01, 25.0),
+                        odds = (leg.oddsText.toDoubleOrNull() ?: 2.00).coerceIn(1.01, 25.0),
                         homeScore = leg.homeScore,
                         awayScore = leg.awayScore
                     )
@@ -194,6 +199,20 @@ fun AdminPayoutCommissionTab(
                 bettingConfig = liveDraftConfig,
                 overrideCommPct = simOverrideComm
             )
+            val explicitMult = if (simOverrideComm == null) {
+                liveDraftConfig.parlayMultiplierByLegs[parlayLegs.size.toString()]
+            } else null
+            if (explicitMult != null && explicitMult >= 1.0 && baseSim.legOutcome == LegOutcome.WON && baseSim.grossReturnKs > simStake) {
+                val netRet = (simStake * explicitMult).roundToLong()
+                val commKs = (baseSim.grossReturnKs - netRet).coerceAtLeast(0L)
+                baseSim.copy(
+                    commissionKs = commKs,
+                    netReturnKs = netRet,
+                    customerNetProfitKs = netRet - simStake,
+                    houseProfitLossKs = simStake - netRet,
+                    outcomeLabelMm = "မောင်းအောင် (${BettingConfig.formatMultiplierLabel(explicitMult)})"
+                )
+            } else baseSim
         }
     }
 
@@ -303,25 +322,76 @@ fun AdminPayoutCommissionTab(
 
                     HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
                     Text(
-                        text = "မောင်းအရေအတွက်အလိုက် အကောက် (%) (2..12 ပွဲ) • မထည့်လျှင် အခြေခံ % သုံးမည်",
+                        text = "မြန်မာကြေး & မောင်းကြေး အဆ (1..12 သင်း → …ဆ) သတ်မှတ်ချက်",
                         color = ChampionshipGold,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    (2..12).chunked(3).forEach { chunk ->
+                    Text(
+                        text = "ရာခိုင်နှုန်းအစား အသင်းအရေအတွက်အလိုက် ပြန်ရမည့် အဆ (ဥပမာ 3သင်း=6.4ဆ, 7သင်း=102.4ဆ) တိုက်ရိုက်သတ်မှတ်ပါ။ မထည့်ထားလျှင် 2x အခြေခံ + Win အကောက်% ဖြင့် တွက်မည်။",
+                        color = Color(0xFFB4C8BE),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                BettingConfig.myanmarStandardTwentyPctMultipliers().forEach { (k, v) ->
+                                    legMultMap[k.toInt()] = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
+                                }
+                            },
+                            label = { Text("မြန်မာ စံနှုန်း (1.95 / 3.2 / 6.4 / 102.4ဆ)") },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("payout_preset_myanmar_mult")
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                BettingConfig.myanmarFullTwoXMultipliers().forEach { (k, v) ->
+                                    legMultMap[k.toInt()] = v.toInt().toString()
+                                }
+                            },
+                            label = { Text("2x အပြည့် (2 / 4 / 8 / 128ဆ)") },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("payout_preset_2x_mult")
+                        )
+                        FilterChip(
+                            selected = legMultMap.values.all { it.isBlank() },
+                            onClick = { legMultMap.clear() },
+                            label = { Text("Auto (အကောက် %)") },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("payout_preset_clear_mult")
+                        )
+                    }
+                    (1..12).chunked(3).forEach { chunk ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             chunk.forEach { legs ->
                                 OutlinedTextField(
-                                    value = legCommMap[legs] ?: "",
-                                    onValueChange = { legCommMap[legs] = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
-                                    label = { Text("${legs}မောင်း %") },
+                                    value = legMultMap[legs] ?: "",
+                                    onValueChange = { legMultMap[legs] = it.filter { c -> c.isDigit() || c == '.' }.take(7) },
+                                    label = { Text(if (legs == 1) "1သင်း (ဆ)" else "${legs}သင်း (ဆ)") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
                                     colors = fieldColors,
-                                    modifier = Modifier.weight(1f).testTag("payout_leg_comm_$legs")
+                                    modifier = Modifier.weight(1f).testTag("payout_leg_mult_$legs")
                                 )
                             }
                         }
+                    }
+                    val (_, sample1) = liveDraftConfig.resolveNetSlipMultipliers("body_goal", listOf("home" to 2.0))
+                    val (_, sample3) = liveDraftConfig.resolveNetSlipMultipliers("parlay", List(3) { "home" to 2.0 })
+                    val (_, sample7) = liveDraftConfig.resolveNetSlipMultipliers("parlay", List(7) { "home" to 2.0 })
+                    Surface(
+                        color = DeepPitchSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Customer မြင်ရမည့် နမူနာ → 1သင်း (1,000): ${formatKs((1000 * sample1).roundToLong())} (${BettingConfig.formatMultiplierLabel(sample1)}) • 3သင်း (500): ${formatKs((500 * sample3).roundToLong())} (${BettingConfig.formatMultiplierLabel(sample3)}) • 7သင်း (500): ${formatKs((500 * sample7).roundToLong())} (${BettingConfig.formatMultiplierLabel(sample7)})",
+                            color = Color(0xFF6EE7B7),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
 
                     Button(
@@ -336,9 +406,10 @@ fun AdminPayoutCommissionTab(
                                 bettingConfig.minParlayStakeKs,
                                 bettingConfig.maxParlayStakeKs,
                                 bettingConfig.maxParlayPayoutKs,
-                                liveDraftConfig.parlayCommissionByLegs,
+                                bettingConfig.parlayCommissionByLegs,
                                 bettingConfig.cashOutEnabled,
-                                liveDraftConfig.cashOutMarginPct
+                                liveDraftConfig.cashOutMarginPct,
+                                liveDraftConfig.parlayMultiplierByLegs
                             )
                         },
                         enabled = !busy,
@@ -348,7 +419,7 @@ fun AdminPayoutCommissionTab(
                             .height(48.dp)
                             .testTag("payout_save_config_button")
                     ) {
-                        Text("အလျော်အစား & % စည်းကမ်း သိမ်းဆည်းမည်", fontWeight = FontWeight.Bold)
+                        Text("အလျော်အစား & မောင်းအဆများ သိမ်းဆည်းမည်", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -459,12 +530,12 @@ fun AdminPayoutCommissionTab(
                                             "body" -> {
                                                 singleLine = "Home -0+50"
                                                 singlePick = "home"
-                                                singleOddsText = "1.90"
+                                                singleOddsText = "2.00"
                                             }
                                             "goal" -> {
                                                 singleLine = "3 +50"
                                                 singlePick = "over"
-                                                singleOddsText = "1.90"
+                                                singleOddsText = "2.00"
                                             }
                                             else -> {
                                                 singlePick = "w1"
@@ -626,7 +697,7 @@ fun AdminPayoutCommissionTab(
                                             marketType = "goal",
                                             lineText = "2-50",
                                             pickSide = "under",
-                                            oddsText = "1.90",
+                                            oddsText = "2.00",
                                             homeScore = 1L,
                                             awayScore = 1L
                                         )

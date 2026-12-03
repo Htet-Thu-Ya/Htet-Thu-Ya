@@ -279,7 +279,8 @@ fun AdminFootballRiskTab(
         maxParlayPayoutKs: Long,
         parlayCommissionByLegs: Map<String, Double>,
         cashOutEnabled: Boolean,
-        cashOutMarginPct: Double
+        cashOutMarginPct: Double,
+        parlayMultiplierByLegs: Map<String, Double>
     ) -> Unit
 ) {
     val matchesById = remember(matches) { matches.associateBy { it.id } }
@@ -324,7 +325,7 @@ fun AdminFootballRiskTab(
     var maxPayout by remember(bettingConfig) { mutableStateOf(bettingConfig.maxParlayPayoutKs.toString()) }
     var cashOutEnabled by remember(bettingConfig) { mutableStateOf(bettingConfig.cashOutEnabled) }
     var cashOutMargin by remember(bettingConfig) { mutableStateOf(bettingConfig.cashOutMarginPct.toString()) }
-    val legCommMap = remember { mutableStateMapOf<Int, String>() }
+    val legMultMap = remember { mutableStateMapOf<Int, String>() }
 
     LaunchedEffect(bettingConfig) {
         winCommPct = bettingConfig.winCommissionPercent.toString()
@@ -338,9 +339,12 @@ fun AdminFootballRiskTab(
         maxPayout = bettingConfig.maxParlayPayoutKs.toString()
         cashOutEnabled = bettingConfig.cashOutEnabled
         cashOutMargin = bettingConfig.cashOutMarginPct.toString()
-        legCommMap.clear()
-        (2..12).forEach { legs ->
-            legCommMap[legs] = bettingConfig.parlayCommissionByLegs[legs.toString()]?.toString() ?: ""
+        legMultMap.clear()
+        (1..12).forEach { legs ->
+            val v = bettingConfig.parlayMultiplierByLegs[legs.toString()]
+            legMultMap[legs] = if (v != null) {
+                if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
+            } else ""
         }
     }
 
@@ -485,18 +489,18 @@ fun AdminFootballRiskTab(
                     }
 
                     HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                    Text("မောင်းအရေအတွက်အလိုက် အကောက် (%) (2..12 ပွဲ):", color = ChampionshipGold, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    (2..12).chunked(3).forEach { chunk ->
+                    Text("မောင်းကြေး အဆ (1..12 သင်း → …ဆ):", color = ChampionshipGold, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    (1..12).chunked(3).forEach { chunk ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             chunk.forEach { legs ->
                                 OutlinedTextField(
-                                    value = legCommMap[legs] ?: "",
-                                    onValueChange = { legCommMap[legs] = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
-                                    label = { Text("${legs}မောင်း %") },
+                                    value = legMultMap[legs] ?: "",
+                                    onValueChange = { legMultMap[legs] = it.filter { c -> c.isDigit() || c == '.' }.take(7) },
+                                    label = { Text(if (legs == 1) "1သင်း (ဆ)" else "${legs}သင်း (ဆ)") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
                                     colors = fieldColors,
-                                    modifier = Modifier.weight(1f).testTag("risk_leg_comm_$legs")
+                                    modifier = Modifier.weight(1f).testTag("risk_leg_mult_$legs")
                                 )
                             }
                         }
@@ -504,9 +508,9 @@ fun AdminFootballRiskTab(
 
                     Button(
                         onClick = {
-                            val parsedPerLeg = (2..12).mapNotNull { legs ->
-                                val pct = legCommMap[legs]?.toDoubleOrNull()
-                                if (pct != null && pct >= 0.0) legs.toString() to pct.coerceIn(0.0, 50.0) else null
+                            val parsedMults = (1..12).mapNotNull { legs ->
+                                val m = legMultMap[legs]?.toDoubleOrNull()
+                                if (m != null && m >= 1.0) legs.toString() to m.coerceIn(1.0, 10000.0) else null
                             }.toMap()
                             val safeMinLegs = (minLegs.toIntOrNull() ?: 2).coerceIn(2, 12)
                             val safeMaxLegs = (maxLegs.toIntOrNull() ?: 12).coerceIn(safeMinLegs, 20)
@@ -523,9 +527,10 @@ fun AdminFootballRiskTab(
                                 safeMinStake,
                                 safeMaxStake,
                                 safeMaxPayout,
-                                parsedPerLeg,
+                                bettingConfig.parlayCommissionByLegs,
                                 cashOutEnabled,
-                                (cashOutMargin.toDoubleOrNull() ?: 10.0).coerceIn(0.0, 50.0)
+                                (cashOutMargin.toDoubleOrNull() ?: 10.0).coerceIn(0.0, 50.0),
+                                parsedMults
                             )
                         },
                         enabled = !busy,
@@ -535,7 +540,7 @@ fun AdminFootballRiskTab(
                             .height(48.dp)
                             .testTag("risk_save_betting_config_button")
                     ) {
-                        Text("မောင်းစည်းကမ်းနှင့် အကောက်များ သိမ်းမည်", fontWeight = FontWeight.Bold)
+                        Text("မောင်းစည်းကမ်းနှင့် အဆများ သိမ်းမည်", fontWeight = FontWeight.Bold)
                     }
                 }
             }

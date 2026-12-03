@@ -322,8 +322,8 @@ class AutoSettleAndPauseTest {
         )
         assertEquals("Home -0.5", asianParsed.handicapLine)
         assertEquals("2.5/3", asianParsed.goalLine)
-        assertEquals(1.90, asianParsed.bodyOdds, 0.001)
-        assertEquals(1.90, asianParsed.goalOdds, 0.001)
+        assertEquals(2.00, asianParsed.bodyOdds, 0.001)
+        assertEquals(2.00, asianParsed.goalOdds, 0.001)
 
         val awayFavParsed = KyayFormatter.parseOneXBetOutcomesToLines(
             listOf(
@@ -333,8 +333,8 @@ class AutoSettleAndPauseTest {
         )
         assertEquals("Away -0.25", awayFavParsed.handicapLine)
         assertEquals("2.5", awayFavParsed.goalLine)
-        assertEquals(1.90, awayFavParsed.bodyOdds, 0.001)
-        assertEquals(1.90, awayFavParsed.goalOdds, 0.001)
+        assertEquals(2.00, awayFavParsed.bodyOdds, 0.001)
+        assertEquals(2.00, awayFavParsed.goalOdds, 0.001)
 
         val moneylineFallback = KyayFormatter.parseOneXBetOutcomesToLines(
             listOf(
@@ -344,8 +344,8 @@ class AutoSettleAndPauseTest {
         )
         assertEquals("Home -1", moneylineFallback.handicapLine)
         assertEquals("2.5", moneylineFallback.goalLine)
-        assertEquals(1.90, moneylineFallback.bodyOdds, 0.001)
-        assertEquals(1.90, moneylineFallback.goalOdds, 0.001)
+        assertEquals(2.00, moneylineFallback.bodyOdds, 0.001)
+        assertEquals(2.00, moneylineFallback.goalOdds, 0.001)
 
         val nowMs = 1_700_000_000_000L
         val openFix = com.example.data.network.FootballFeedService.buildOneXBetFixture(
@@ -373,8 +373,8 @@ class AutoSettleAndPauseTest {
         assertEquals("https://1xlite-19808.pro/sfiles/logo_teams/arsenal.png", openFix.homeLogoUrl)
         assertEquals("Home -0.5", openFix.handicapLine)
         assertEquals("2.5", openFix.goalLine)
-        assertEquals(1.90, openFix.bodyOdds, 0.001)
-        assertEquals(1.90, openFix.goalOdds, 0.001)
+        assertEquals(2.00, openFix.bodyOdds, 0.001)
+        assertEquals(2.00, openFix.goalOdds, 0.001)
 
         val liveFix = com.example.data.network.FootballFeedService.buildOneXBetFixture(
             gameId = "55123",
@@ -422,15 +422,15 @@ class AutoSettleAndPauseTest {
                 matchIds = listOf("ext_oneexp_1xbet_55123"),
                 pickKeys = listOf("home"),
                 stakeKs = 10_000L,
-                multiplier = 1.90,
-                potentialPayoutKs = 19_000L,
+                multiplier = 2.00,
+                potentialPayoutKs = 20_000L,
                 status = "accepted"
             ),
             mapOf("ext_oneexp_1xbet_55123" to settledMatch),
             emptyList()
         )
         assertTrue(decision is AutoSettleDecision.Win)
-        assertEquals(19_000L, (decision as AutoSettleDecision.Win).grossPayoutKs)
+        assertEquals(20_000L, (decision as AutoSettleDecision.Win).grossPayoutKs)
     }
 
     @Test
@@ -1567,5 +1567,110 @@ class AutoSettleAndPauseTest {
             nowMs
         )
         assertEquals(listOf("open_1", "open_2", "draft_1", "ft_1"), sorted.map { it.id })
+    }
+
+    @Test
+    fun myanmarKyayAndParlayMultiplierSystem_calculatesAndSettlesWithoutDoubleCommission() {
+        val cfg = com.example.data.model.BettingConfig(
+            winCommissionPercent = 5.0,
+            winCommissionBasis = "profit",
+            parlayMultiplierByLegs = com.example.data.model.BettingConfig.myanmarStandardTwentyPctMultipliers()
+        )
+
+        // Single body/goal bet with 5% profit commission: 2.0x gross -> 1.95x net -> 10,000 => 19,500; 1,000 => 1,950
+        val (sGross, sNet) = cfg.resolveNetSlipMultipliers("body_goal", listOf("home" to 1.90))
+        assertEquals(2.0, sGross, 0.001)
+        assertEquals(1.95, sNet, 0.001)
+        assertEquals(19_500L, cfg.computeNetPayoutKs(10_000L, sNet, isParlay = false))
+        assertEquals(1_950L, cfg.computeNetPayoutKs(1_000L, sNet, isParlay = false))
+        assertEquals("1.95 ဆ", com.example.data.model.BettingConfig.formatMultiplierLabel(sNet))
+
+        // 3-leg Parlay: 6.4x -> 500 Ks => 3,200 Ks
+        val (p3Gross, p3Net) = cfg.resolveNetSlipMultipliers(
+            "parlay",
+            listOf("home" to 1.90, "away" to 1.90, "over" to 1.90)
+        )
+        assertEquals(8.0, p3Gross, 0.001)
+        assertEquals(6.4, p3Net, 0.001)
+        assertEquals(3_200L, cfg.computeNetPayoutKs(500L, p3Net, isParlay = true))
+        assertEquals("6.4 ဆ", com.example.data.model.BettingConfig.formatMultiplierLabel(p3Net))
+
+        // 7-leg Parlay: 102.4x -> 500 Ks => 51,200 Ks
+        val (_, p7Net) = cfg.resolveNetSlipMultipliers(
+            "parlay",
+            List(7) { "home" to 2.0 }
+        )
+        assertEquals(102.4, p7Net, 0.001)
+        assertEquals(51_200L, cfg.computeNetPayoutKs(500L, p7Net, isParlay = true))
+
+        // AutoSettleEngine respects netPayoutLocked (no double deduction on full win)
+        val m1 = SportMatch(
+            id = "m_win1",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 2.0,
+            goalOdds = 2.0,
+            status = "finished",
+            homeScore = 2L,
+            awayScore = 0L
+        )
+        val m2 = SportMatch(
+            id = "m_win2",
+            handicapLine = "Home -0.5",
+            goalLine = "2.5",
+            bodyOdds = 2.0,
+            goalOdds = 2.0,
+            status = "finished",
+            homeScore = 1L,
+            awayScore = 0L
+        )
+        val m3Push = SportMatch(
+            id = "m_push3",
+            handicapLine = "Home -1",
+            goalLine = "3=",
+            bodyOdds = 2.0,
+            goalOdds = 2.0,
+            status = "finished",
+            homeScore = 2L,
+            awayScore = 1L
+        )
+        val matchMap = mapOf("m_win1" to m1, "m_win2" to m2, "m_push3" to m3Push)
+
+        val lockedSingleOrder = BetOrder(
+            id = "ord_locked_single",
+            orderType = "body_goal",
+            selections = listOf("TeamA (-0.5) vs TeamB"),
+            matchIds = listOf("m_win1"),
+            pickKeys = listOf("home"),
+            stakeKs = 10_000L,
+            multiplier = 1.95,
+            grossMultiplier = 2.0,
+            potentialPayoutKs = 19_500L,
+            netPayoutLocked = true,
+            status = "accepted"
+        )
+        val singleRes = AutoSettleEngine.evaluate(lockedSingleOrder, matchMap, emptyList(), bettingConfig = cfg)
+        assertTrue(singleRes is AutoSettleDecision.Win)
+        assertEquals(19_500L, (singleRes as AutoSettleDecision.Win).grossPayoutKs)
+        assertTrue(singleRes.isNetPayout)
+
+        // 3-leg parlay where leg 3 pushes -> active 2-leg net multiplier (3.2x -> 500 * 3.2 = 1,600)
+        val lockedParlayWithPush = BetOrder(
+            id = "ord_locked_parlay_push",
+            orderType = "parlay",
+            selections = listOf("TeamA (-0.5)", "TeamC (-0.5)", "Over 3="),
+            matchIds = listOf("m_win1", "m_win2", "m_push3"),
+            pickKeys = listOf("home", "home", "over"),
+            stakeKs = 500L,
+            multiplier = 6.4,
+            grossMultiplier = 8.0,
+            potentialPayoutKs = 3_200L,
+            netPayoutLocked = true,
+            status = "accepted"
+        )
+        val parlayPushRes = AutoSettleEngine.evaluate(lockedParlayWithPush, matchMap, emptyList(), bettingConfig = cfg)
+        assertTrue(parlayPushRes is AutoSettleDecision.Win)
+        assertEquals(1_600L, (parlayPushRes as AutoSettleDecision.Win).grossPayoutKs)
+        assertTrue(parlayPushRes.isNetPayout)
     }
 }

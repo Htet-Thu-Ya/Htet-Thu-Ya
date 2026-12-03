@@ -80,6 +80,7 @@ import com.example.data.model.UiState
 import com.example.data.network.FootballFeedService
 import com.example.data.util.MatchBetWindowState
 import com.example.data.util.MyanmarTimeUtil
+import com.example.ui.components.BetConfirmationTableDialog
 import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
 import com.example.ui.components.BoardTopBarBg
@@ -93,6 +94,7 @@ import com.example.ui.components.ScreenshotMatchRowCard
 import com.example.ui.components.SportsBetBottomBar
 import com.example.ui.components.SportsLeagueFilterDialog
 import com.example.ui.components.SubScreenTopBar
+import com.example.ui.components.buildBetConfirmLegItems
 import com.example.ui.components.buildOrderKickoffSummaryText
 import com.example.ui.components.formatKs
 import com.example.ui.components.parseMatchKickoffEpochMs
@@ -174,11 +176,15 @@ fun SportsOrderScreen(
         }
     }
     var showLeagueFilterDialog by remember { mutableStateOf(false) }
+    var showConfirmDialog by remember { mutableStateOf(false) }
     var infoMatch by remember { mutableStateOf<SportMatch?>(null) }
     var h2hMatch by remember { mutableStateOf<SportMatch?>(null) }
     var showSportsTable by remember { mutableStateOf(true) }
     val expandedLeagues = remember { mutableStateMapOf<String, Boolean>() }
     val timeBucket = nowMs / 10_000L
+    LaunchedEffect(selectedPicks.size) {
+        if (selectedPicks.isEmpty()) showConfirmDialog = false
+    }
 
     val openMatches = remember(
         matchesState,
@@ -248,14 +254,20 @@ fun SportsOrderScreen(
             .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }
 
-    val combinedMultiplier = remember(selectedPicks.values.toList()) {
-        if (selectedPicks.isEmpty()) 1.0
-        else selectedPicks.values.fold(1.0) { acc, pick -> acc * pick.odds }
-            .coerceAtMost(1000.0)
+    val combinedMultiplier = remember(
+        selectedPicks.values.toList(),
+        isParlay,
+        bettingConfig.winCommissionPercent,
+        bettingConfig.winCommissionBasis,
+        bettingConfig.parlayCommissionByLegs,
+        bettingConfig.parlayMultiplierByLegs
+    ) {
+        val picksList = selectedPicks.values.map { it.pickKey to it.odds }
+        bettingConfig.resolveNetSlipMultipliers(if (isParlay) "parlay" else "body_goal", picksList).second
     }
 
     val parsedStake = stakeInput.toLongOrNull() ?: 0L
-    val potentialGross = if (selectedPicks.isEmpty()) 0L else (parsedStake * combinedMultiplier).roundToLong()
+    val potentialGross = if (selectedPicks.isEmpty()) 0L else bettingConfig.computeNetPayoutKs(parsedStake, combinedMultiplier, isParlay)
     val potentialProfit = (potentialGross - parsedStake).coerceAtLeast(0L)
     val earliestKickoffMs = remember(selectedPicks.keys.toList(), openMatches) {
         val pickedIds = selectedPicks.keys
@@ -380,21 +392,9 @@ fun SportsOrderScreen(
                 busy = busy,
                 nowMs = nowMs,
                 onSubmit = {
-                    val ordered = selectedPicks.values.toList()
-                    val pickedMatches = openMatches.filter { it.id in selectedPicks.keys }
-                    val kickoffSummary = buildOrderKickoffSummaryText(pickedMatches)
-                    onSubmitOrder(
-                        if (isParlay) "parlay" else "body_goal",
-                        ordered.map { it.label },
-                        ordered.map { it.matchId },
-                        ordered.map { it.pickKey },
-                        if (isParlay) "မောင်း (${ordered.size} ပွဲ)" else "ဘော်ဒီ/ဂိုးပေါင်း",
-                        parsedStake,
-                        combinedMultiplier,
-                        earliestKickoffMs,
-                        scheduledScanAtMs,
-                        kickoffSummary
-                    )
+                    if (selectedPicks.isNotEmpty()) {
+                        showConfirmDialog = true
+                    }
                 }
             )
         }
@@ -688,6 +688,43 @@ fun SportsOrderScreen(
             onDismiss = {
                 h2hMatch = null
                 onClearH2H()
+            }
+        )
+    }
+
+    if (showConfirmDialog && selectedPicks.isNotEmpty()) {
+        val ordered = selectedPicks.values.toList()
+        val openMatchesMap = openMatches.associateBy { it.id }
+        val confirmItems = buildBetConfirmLegItems(
+            picks = ordered,
+            matchesById = openMatchesMap,
+            orderType = if (isParlay) "parlay" else "body_goal"
+        )
+        BetConfirmationTableDialog(
+            items = confirmItems,
+            stakeKs = parsedStake,
+            estimatedNetPayoutKs = potentialGross,
+            netMultiplier = combinedMultiplier,
+            isParlay = isParlay,
+            busy = busy,
+            onDismiss = { showConfirmDialog = false },
+            onConfirmSubmit = {
+                val pickedMatches = openMatches.filter { it.id in selectedPicks.keys }
+                val kickoffSummary = buildOrderKickoffSummaryText(pickedMatches)
+                showConfirmDialog = false
+                onSubmitOrder(
+                    if (isParlay) "parlay" else "body_goal",
+                    ordered.map { it.label },
+                    ordered.map { it.matchId },
+                    ordered.map { it.pickKey },
+                    if (isParlay) "မောင်း (${ordered.size} ပွဲ)" else "ဘော်ဒီ/ဂိုးပေါင်း",
+                    parsedStake,
+                    combinedMultiplier,
+                    earliestKickoffMs,
+                    scheduledScanAtMs,
+                    kickoffSummary
+                )
+                selectedPicks.clear()
             }
         )
     }

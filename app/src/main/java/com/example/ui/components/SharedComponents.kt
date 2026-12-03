@@ -80,6 +80,7 @@ import com.example.data.betting.AutoSettleEngine
 import com.example.data.betting.CashOutQuote
 import com.example.data.betting.LegOutcome
 import com.example.data.model.BetOrder
+import com.example.data.model.BettingConfig
 import com.example.data.model.BrandingConfig
 import com.example.data.model.SportMatch
 import com.example.data.network.FootballFeedService
@@ -694,7 +695,7 @@ fun OrderSlipCard(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("နှုန်း", color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "x${String.format(Locale.US, "%.2f", order.multiplier)}",
+                        BettingConfig.formatMultiplierLabel(order.multiplier),
                         color = PitchEmeraldDark,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold

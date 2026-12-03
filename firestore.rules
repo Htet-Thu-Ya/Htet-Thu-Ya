@@ -248,11 +248,13 @@ service cloud.firestore {
              (!('pickKeys' in data) || (data.pickKeys is list && data.pickKeys.size() <= 15)) &&
              data.drawRound is string && data.drawRound.size() <= 60 &&
              data.stakeKs is int && data.stakeKs >= 100 && data.stakeKs <= 10000000 &&
-             data.multiplier is number && data.multiplier >= 1.0 && data.multiplier <= 1000.0 &&
+             data.multiplier is number && data.multiplier >= 1.0 && data.multiplier <= 10000.0 &&
              data.potentialPayoutKs is int && data.potentialPayoutKs >= data.stakeKs && data.potentialPayoutKs <= 1000000000 &&
              data.actualPayoutKs is int && data.actualPayoutKs >= 0 && data.actualPayoutKs <= 1000000000 &&
              (!('commissionPercent' in data) || (data.commissionPercent is number && data.commissionPercent >= 0.0 && data.commissionPercent <= 100.0)) &&
              (!('commissionKs' in data) || (data.commissionKs is int && data.commissionKs >= 0 && data.commissionKs <= 1000000000)) &&
+             (!('grossMultiplier' in data) || (data.grossMultiplier is number && data.grossMultiplier >= 0.0 && data.grossMultiplier <= 10000.0)) &&
+             (!('netPayoutLocked' in data) || data.netPayoutLocked is bool) &&
              data.status in ['pending', 'accepted', 'won', 'lost', 'rejected'] &&
              data.adminNote is string && data.adminNote.size() <= 200 &&
              data.settledBy is string && data.settledBy.size() <= 128 &&
@@ -402,7 +404,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'winCommissionPercent', 'winCommissionBasis', 'autoSettleOrders', 'autoAcceptOrders',
                'minParlayLegs', 'maxParlayLegs', 'minParlayStakeKs', 'maxParlayStakeKs', 'maxParlayPayoutKs',
-               'parlayCommissionByLegs', 'cashOutEnabled', 'cashOutMarginPct',
+               'parlayCommissionByLegs', 'parlayMultiplierByLegs', 'cashOutEnabled', 'cashOutMarginPct',
                'updatedBy', 'updatedAt'
              ]) &&
              data.winCommissionPercent is number && data.winCommissionPercent >= 0.0 && data.winCommissionPercent <= 50.0 &&
@@ -415,6 +417,7 @@ service cloud.firestore {
              (!('maxParlayStakeKs' in data) || (data.maxParlayStakeKs is int && data.maxParlayStakeKs >= 100 && data.maxParlayStakeKs <= 50000000)) &&
              (!('maxParlayPayoutKs' in data) || (data.maxParlayPayoutKs is int && data.maxParlayPayoutKs >= 1000 && data.maxParlayPayoutKs <= 1000000000)) &&
              (!('parlayCommissionByLegs' in data) || (data.parlayCommissionByLegs is map && data.parlayCommissionByLegs.size() <= 20)) &&
+             (!('parlayMultiplierByLegs' in data) || (data.parlayMultiplierByLegs is map && data.parlayMultiplierByLegs.size() <= 20)) &&
              (!('cashOutEnabled' in data) || data.cashOutEnabled is bool) &&
              (!('cashOutMarginPct' in data) || (data.cashOutMarginPct is number && data.cashOutMarginPct >= 0.0 && data.cashOutMarginPct <= 50.0)) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
@@ -920,7 +923,7 @@ service cloud.firestore {
                        incoming().adminNote == '' &&
                        incoming().get('isHidden', false) == false &&
                        incoming().keys().hasAll(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'drawRound', 'stakeKs', 'multiplier', 'potentialPayoutKs', 'actualPayoutKs', 'status', 'adminNote', 'settledBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'pickKeys', 'drawRound', 'stakeKs', 'multiplier', 'potentialPayoutKs', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'status', 'adminNote', 'settledBy', 'cashedOut', 'isHidden', 'matchKickoffMs', 'matchKickoffText', 'scanAtMs', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'customerName', 'orderType', 'selections', 'matchIds', 'pickKeys', 'drawRound', 'stakeKs', 'multiplier', 'grossMultiplier', 'netPayoutLocked', 'potentialPayoutKs', 'actualPayoutKs', 'commissionPercent', 'commissionKs', 'status', 'adminNote', 'settledBy', 'cashedOut', 'isHidden', 'matchKickoffMs', 'matchKickoffText', 'scanAtMs', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(orderId) &&
                        isValidOrder(incoming()) &&

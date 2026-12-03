@@ -92,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.betting.KyayFormatter
+import com.example.data.model.BettingConfig
 import com.example.data.model.BoardConfig
 import com.example.data.model.H2HMatchSummary
 import com.example.data.model.SportMatch
@@ -134,23 +135,7 @@ val OneXBetCardBorder = Color(0xFFDDE6F0)
 val OneXBetTileBg = Color(0xFFEEF3F8)
 
 fun compactKyayText(normalizedLine: String): String {
-    val cleanSpec = normalizedLine
-        .replace("home", "", ignoreCase = true)
-        .replace("away", "", ignoreCase = true)
-        .replace("draw", "", ignoreCase = true)
-        .replace("even", "0", ignoreCase = true)
-        .trim()
-        .removePrefix("-")
-        .removePrefix("+")
-        .trim()
-        .ifBlank { "0.5" }
-    return when {
-        cleanSpec == "0" || cleanSpec == "0.0" -> "="
-        cleanSpec.startsWith("0+") -> "= +${cleanSpec.removePrefix("0+")}"
-        cleanSpec.startsWith("0-") -> "= -${cleanSpec.removePrefix("0-")}"
-        cleanSpec.startsWith("0 ") -> "= ${cleanSpec.removePrefix("0 ").trim()}"
-        else -> cleanSpec
-    }
+    return formatFiveFiveFiveYellowKyay(normalizedLine)
 }
 
 fun formatFiveFiveFiveYellowKyay(rawLine: String): String {
@@ -545,7 +530,7 @@ fun ScreenshotMatchRowCard(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(if (homeSelected) BoardCellSelectedBg else if (bettable) BoardCellDefaultBg else Color(0xFFF3F4F6))
-                    .clickable(enabled = bettable) { onSelect(homePick, match.bodyOdds, "home") }
+                    .clickable(enabled = bettable) { onSelect(homePick, KyayFormatter.LOTAYA_STANDARD_BODY_ODDS, "home") }
                     .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("match_home_${match.id}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -584,7 +569,7 @@ fun ScreenshotMatchRowCard(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(if (awaySelected) BoardCellSelectedBg else if (bettable) BoardCellDefaultBg else Color(0xFFF3F4F6))
-                    .clickable(enabled = bettable) { onSelect(awayPick, match.bodyOdds, "away") }
+                    .clickable(enabled = bettable) { onSelect(awayPick, KyayFormatter.LOTAYA_STANDARD_BODY_ODDS, "away") }
                     .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("match_away_${match.id}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -631,7 +616,7 @@ fun ScreenshotMatchRowCard(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(if (overSelected) BoardCellSelectedBg else if (bettable) BoardCellDefaultBg else Color(0xFFF3F4F6))
-                    .clickable(enabled = bettable) { onSelect(overPick, match.goalOdds, "over") }
+                    .clickable(enabled = bettable) { onSelect(overPick, KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS, "over") }
                     .testTag("match_over_${match.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -671,7 +656,7 @@ fun ScreenshotMatchRowCard(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(if (underSelected) BoardCellSelectedBg else if (bettable) BoardCellDefaultBg else Color(0xFFF3F4F6))
-                    .clickable(enabled = bettable) { onSelect(underPick, match.goalOdds, "under") }
+                    .clickable(enabled = bettable) { onSelect(underPick, KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS, "under") }
                     .testTag("match_under_${match.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1338,7 +1323,7 @@ fun FiveFiveFiveScreenshotCard(
                             else -> FiveFiveFiveCellBg
                         }
                     )
-                    .clickable(enabled = bettable) { onSelect(homePick, match.bodyOdds, "home") }
+                    .clickable(enabled = bettable) { onSelect(homePick, KyayFormatter.LOTAYA_STANDARD_BODY_ODDS, "home") }
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .testTag("match_home_${match.id}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1380,7 +1365,7 @@ fun FiveFiveFiveScreenshotCard(
                             else -> FiveFiveFiveCellBg
                         }
                     )
-                    .clickable(enabled = bettable) { onSelect(awayPick, match.bodyOdds, "away") }
+                    .clickable(enabled = bettable) { onSelect(awayPick, KyayFormatter.LOTAYA_STANDARD_BODY_ODDS, "away") }
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .testTag("match_away_${match.id}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1429,7 +1414,7 @@ fun FiveFiveFiveScreenshotCard(
                             else -> FiveFiveFiveCellBg
                         }
                     )
-                    .clickable(enabled = bettable) { onSelect(overPick, match.goalOdds, "over") }
+                    .clickable(enabled = bettable) { onSelect(overPick, KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS, "over") }
                     .testTag("match_over_${match.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1475,7 +1460,7 @@ fun FiveFiveFiveScreenshotCard(
                             else -> FiveFiveFiveCellBg
                         }
                     )
-                    .clickable(enabled = bettable) { onSelect(underPick, match.goalOdds, "under") }
+                    .clickable(enabled = bettable) { onSelect(underPick, KyayFormatter.LOTAYA_STANDARD_GOAL_ODDS, "under") }
                     .testTag("match_under_${match.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1549,14 +1534,15 @@ fun SportsBetBottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${if (isParlay) "မောင်း: $selectedCount | " else "ရွေးချယ်: $selectedCount | "}x${String.format(Locale.US, "%.2f", combinedMultiplier)}",
+                    text = if (selectedCount == 0) "ရွေးချယ်: 0"
+                    else "${if (isParlay) "မောင်း: $selectedCount | " else "ရွေးချယ်: $selectedCount | "}${BettingConfig.formatMultiplierLabel(combinedMultiplier)}",
                     color = ChampionshipGold,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = if (selectedCount == 0) "လက်ကျန်: ${formatKs(balanceKs)}"
-                    else "နိုင် +${formatKs(potentialProfit)} / ရှုံး -${formatKs(parsedStake)}",
+                    else "ခန့်မှန်း နိုင်ငွေ ${formatKs(parsedStake + potentialProfit)} • ရှုံး -${formatKs(parsedStake)}",
                     color = if (selectedCount == 0) Color(0xFFD1D5DB) else Color(0xFF6EE7B7),
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetBrainsMonoFontFamily,

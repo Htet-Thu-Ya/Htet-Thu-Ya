@@ -298,8 +298,8 @@ object KyayFormatter {
         return bodyOdds.coerceIn(1.50, 3.80) to goalOdds.coerceIn(1.50, 3.80)
     }
 
-    const val LOTAYA_STANDARD_BODY_ODDS = 1.90
-    const val LOTAYA_STANDARD_GOAL_ODDS = 1.90
+    const val LOTAYA_STANDARD_BODY_ODDS = 2.00
+    const val LOTAYA_STANDARD_GOAL_ODDS = 2.00
 
     fun formatOneExpressKyay(
         handicapLine: String,

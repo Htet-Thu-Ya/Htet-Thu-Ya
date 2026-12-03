@@ -105,6 +105,7 @@ import com.example.data.util.MyanmarTimeUtil
 import com.example.ui.components.AdminCalendarDateBar
 import com.example.ui.components.AdminFootballCutoffAndVisibilityCard
 import com.example.ui.components.AdminLeagueHideBarSection
+import com.example.ui.components.BetConfirmationTableDialog
 import com.example.ui.components.BoardGreenAccent
 import com.example.ui.components.BoardMatchInfoDialog
 import com.example.ui.components.BoardTopBarBg
@@ -134,6 +135,7 @@ import com.example.ui.components.SportsLeagueFilterDialog
 import com.example.ui.components.SportsModeSwitchStrip
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TeamLogoAvatar
+import com.example.ui.components.buildBetConfirmLegItems
 import com.example.ui.components.buildOrderKickoffSummaryText
 import com.example.ui.components.formatEpochDateTime
 import com.example.ui.components.parseMatchKickoffEpochMs
@@ -212,10 +214,14 @@ fun ExpressOddsOrderScreen(
         }
     }
     var showLeagueFilterDialog by remember { mutableStateOf(false) }
+    var showConfirmDialog by remember(boardMode) { mutableStateOf(false) }
     var infoMatch by remember { mutableStateOf<SportMatch?>(null) }
     var h2hMatch by remember { mutableStateOf<SportMatch?>(null) }
     var showBoardTable by remember { mutableStateOf(true) }
     val expandedLeagues = remember(boardMode) { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(selectedPicks.size) {
+        if (selectedPicks.isEmpty()) showConfirmDialog = false
+    }
 
     val isIndividuallyDisabled = !systemGameConfig.isGameEnabled(boardMode, nowMs)
     val isFootballPaused = systemGameConfig.maintenanceMode ||
@@ -293,14 +299,21 @@ fun ExpressOddsOrderScreen(
             .toSortedMap(compareBy({ FootballFeedService.leagueSortOrderIndex(it) }, { it }))
     }
 
-    val combinedMultiplier = remember(selectedPicks.values.toList()) {
-        if (selectedPicks.isEmpty()) 1.0
-        else selectedPicks.values.fold(1.0) { acc, pick -> acc * pick.odds }
-            .coerceAtMost(1000.0)
+    val combinedMultiplier = remember(
+        selectedPicks.values.toList(),
+        boardMode,
+        isParlay,
+        bettingConfig.winCommissionPercent,
+        bettingConfig.winCommissionBasis,
+        bettingConfig.parlayCommissionByLegs,
+        bettingConfig.parlayMultiplierByLegs
+    ) {
+        val picksList = selectedPicks.values.map { it.pickKey to it.odds }
+        bettingConfig.resolveNetSlipMultipliers(boardMode, picksList).second
     }
 
     val parsedStake = stakeInput.toLongOrNull() ?: 0L
-    val potentialGross = if (selectedPicks.isEmpty()) 0L else (parsedStake * combinedMultiplier).roundToLong()
+    val potentialGross = if (selectedPicks.isEmpty()) 0L else bettingConfig.computeNetPayoutKs(parsedStake, combinedMultiplier, isParlay)
     val potentialProfit = (potentialGross - parsedStake).coerceAtLeast(0L)
     val earliestKickoffMs = remember(selectedPicks.keys.toList(), openMatches) {
         val pickedIds = selectedPicks.keys
@@ -494,27 +507,9 @@ fun ExpressOddsOrderScreen(
                 submitTestTag = "submit_${boardMode}_order_button",
                 nowMs = nowMs,
                 onSubmit = {
-                    val ordered = selectedPicks.values.toList()
-                    val pickedMatches = openMatches.filter { it.id in selectedPicks.keys }
-                    val kickoffSummary = buildOrderKickoffSummaryText(pickedMatches)
-                    val roundTitle = if (isParlay) {
-                        "$boardName မောင်း (${ordered.size} ပွဲ)"
-                    } else {
-                        "$boardName ဘော်ဒီ/ဂိုးပေါင်း"
+                    if (selectedPicks.isNotEmpty()) {
+                        showConfirmDialog = true
                     }
-                    onSubmitOrder(
-                        boardMode,
-                        ordered.map { it.label },
-                        ordered.map { it.matchId },
-                        ordered.map { it.pickKey },
-                        roundTitle.take(60),
-                        parsedStake,
-                        combinedMultiplier,
-                        earliestKickoffMs,
-                        scheduledScanAtMs,
-                        kickoffSummary
-                    )
-                    selectedPicks.clear()
                 }
             )
         }
@@ -847,6 +842,48 @@ fun ExpressOddsOrderScreen(
             }
         )
     }
+
+    if (showConfirmDialog && selectedPicks.isNotEmpty()) {
+        val ordered = selectedPicks.values.toList()
+        val openMatchesMap = openMatches.associateBy { it.id }
+        val confirmItems = buildBetConfirmLegItems(
+            picks = ordered,
+            matchesById = openMatchesMap,
+            orderType = boardMode
+        )
+        BetConfirmationTableDialog(
+            items = confirmItems,
+            stakeKs = parsedStake,
+            estimatedNetPayoutKs = potentialGross,
+            netMultiplier = combinedMultiplier,
+            isParlay = isParlay,
+            busy = busy,
+            onDismiss = { showConfirmDialog = false },
+            onConfirmSubmit = {
+                val pickedMatches = openMatches.filter { it.id in selectedPicks.keys }
+                val kickoffSummary = buildOrderKickoffSummaryText(pickedMatches)
+                val roundTitle = if (isParlay) {
+                    "$boardName မောင်း (${ordered.size} ပွဲ)"
+                } else {
+                    "$boardName ဘော်ဒီ/ဂိုးပေါင်း"
+                }
+                showConfirmDialog = false
+                onSubmitOrder(
+                    boardMode,
+                    ordered.map { it.label },
+                    ordered.map { it.matchId },
+                    ordered.map { it.pickKey },
+                    roundTitle.take(60),
+                    parsedStake,
+                    combinedMultiplier,
+                    earliestKickoffMs,
+                    scheduledScanAtMs,
+                    kickoffSummary
+                )
+                selectedPicks.clear()
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1082,7 +1119,7 @@ fun AdminExpressBoardTab(
                             )
                             Text(
                                 text = if (isOneExpress) {
-                                    "ပွဲစဉ်နှင့် လောင်းကြေးတိုက်ရိုက်ထည့်သွင်းမှု • လိုတရ APK ကြေး (x1.90)"
+                                    "ပွဲစဉ်နှင့် လောင်းကြေးတိုက်ရိုက်ထည့်သွင်းမှု • မြန်မာကြေးစနစ် (2 ဆ အခြေခံ)"
                                 } else {
                                     "သီးသန့်ပွဲကြေး & ပထမစနစ် အလိုအလျောက်စီမံခန့်ခွဲမှု"
                                 },
